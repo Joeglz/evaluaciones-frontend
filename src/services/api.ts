@@ -1157,7 +1157,16 @@ class ApiService {
     if (params?.minimal) searchParams.append('minimal', '1');
     
     const queryString = searchParams.toString();
-    return this.request<Area[]>(`/users/areas/${queryString ? '?' + queryString : ''}`);
+    const response = await this.request<Area[] | { results?: Area[] }>(
+      `/users/areas/${queryString ? '?' + queryString : ''}`
+    );
+    if (Array.isArray(response)) {
+      return response;
+    }
+    if (response && Array.isArray(response.results)) {
+      return response.results;
+    }
+    return [];
   }
 
   async getArea(id: number): Promise<Area> {
@@ -1468,6 +1477,7 @@ class ApiService {
     usuario_id?: number;
     tecnologia_id?: number | 'tronco';
     ver_todas_techs?: boolean;
+    page?: number;
   }): Promise<Evaluacion[]> {
     const searchParams = new URLSearchParams();
     if (params?.area_id) searchParams.append('area_id', params.area_id.toString());
@@ -1481,17 +1491,75 @@ class ApiService {
     if (params?.usuario_id) searchParams.append('usuario_id', params.usuario_id.toString());
     if (params?.tecnologia_id != null) searchParams.append('tecnologia_id', String(params.tecnologia_id));
     if (params?.ver_todas_techs) searchParams.append('ver_todas_techs', '1');
-    
+    if (params?.page) searchParams.append('page', params.page.toString());
+
     const queryString = searchParams.toString();
-    const response = await this.request<Evaluacion[] | { results: Evaluacion[] }>(`/users/evaluaciones/${queryString ? '?' + queryString : ''}`);
+    const response = await this.request<
+      Evaluacion[] | { results: Evaluacion[]; next?: string | null }
+    >(`/users/evaluaciones/${queryString ? '?' + queryString : ''}`);
     return Array.isArray(response) ? response : (response?.results ?? []);
   }
 
   /**
-   * Alias de getEvaluaciones (sin paginación en backend).
+   * Todas las evaluaciones del filtro. Si el backend pagina, recorre `page` hasta agotar `next`.
    */
-  async getEvaluacionesAll(params?: Parameters<ApiService['getEvaluaciones']>[0]): Promise<Evaluacion[]> {
-    return this.getEvaluaciones(params);
+  async getEvaluacionesAll(params?: {
+    area_id?: number;
+    posicion_id?: number;
+    supervisor_id?: number;
+    nivel?: number;
+    nivel_posicion_id?: number;
+    plantilla_id?: number;
+    es_plantilla?: boolean;
+    search?: string;
+    usuario_id?: number;
+    tecnologia_id?: number | 'tronco';
+    ver_todas_techs?: boolean;
+  }): Promise<Evaluacion[]> {
+    const all: Evaluacion[] = [];
+    let page = 1;
+    while (true) {
+      const searchParams = new URLSearchParams();
+      if (params?.area_id) searchParams.append('area_id', params.area_id.toString());
+      if (params?.posicion_id) searchParams.append('posicion_id', params.posicion_id.toString());
+      if (params?.supervisor_id) {
+        searchParams.append('supervisor_id', params.supervisor_id.toString());
+      }
+      if (params?.nivel) searchParams.append('nivel', params.nivel.toString());
+      if (params?.nivel_posicion_id) {
+        searchParams.append('nivel_posicion_id', params.nivel_posicion_id.toString());
+      }
+      if (params?.plantilla_id) {
+        searchParams.append('plantilla_id', params.plantilla_id.toString());
+      }
+      if (params?.es_plantilla !== undefined) {
+        searchParams.append('es_plantilla', params.es_plantilla.toString());
+      }
+      if (params?.search) searchParams.append('search', params.search);
+      if (params?.usuario_id) {
+        searchParams.append('usuario_id', params.usuario_id.toString());
+      }
+      if (params?.tecnologia_id != null) {
+        searchParams.append('tecnologia_id', String(params.tecnologia_id));
+      }
+      if (params?.ver_todas_techs) searchParams.append('ver_todas_techs', '1');
+      searchParams.append('page', String(page));
+
+      const response = await this.request<
+        Evaluacion[] | { results: Evaluacion[]; next?: string | null }
+      >(`/users/evaluaciones/?${searchParams.toString()}`);
+
+      if (Array.isArray(response)) {
+        return response;
+      }
+      const results = response?.results ?? [];
+      all.push(...results);
+      if (!response?.next || results.length === 0) {
+        break;
+      }
+      page += 1;
+    }
+    return all;
   }
 
   async getEvaluacion(id: number): Promise<Evaluacion> {

@@ -168,6 +168,112 @@
   margin: 0;
 }
 
+.f2-embed-empty-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.5rem 0.85rem 0.85rem;
+}
+
+.f2-embed-plantillas-hint {
+  border: 1px solid rgba(225, 32, 38, 0.25);
+  border-radius: 10px;
+  background: #fff8f8;
+  padding: 0.75rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.f2-embed-plantillas-hint--aside {
+  margin: 0.75rem 0.85rem 0.85rem;
+}
+
+.f2-embed-plantillas-hint__title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #0f172a;
+  line-height: 1.35;
+}
+
+.f2-embed-plantillas-hint__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.f2-embed-plantillas-hint__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+}
+
+.f2-embed-plantillas-hint__nombre {
+  flex: 1 1 12rem;
+  font-size: 0.85rem;
+  color: #334155;
+}
+
+.f2-embed-plantillas-hint__btn {
+  flex: 0 0 auto;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.85rem;
+  border: none;
+  border-radius: 8px;
+  background: #e12026;
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.f2-embed-plantillas-hint__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.f2-embed-plantillas-hint__foot {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.f2-embed-bulk__hint {
+  margin: 0 0 0.65rem;
+  font-size: 0.8rem;
+  color: #64748b;
+  line-height: 1.35;
+}
+
+.f2-embed-op-row__check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.f2-embed-op-row__check input {
+  width: 1.15rem;
+  height: 1.15rem;
+  accent-color: #e12026;
+}
+
+.f2-embed-op-card.is-selected {
+  border-color: rgba(225, 32, 38, 0.45);
+  background: #fff8f8;
+}
+
 .f2-embed-error {
   margin: 0;
   padding: 0.5rem 0.75rem;

@@ -3,6 +3,7 @@ import { FaSearch, FaTimes } from 'react-icons/fa';
 import {
   apiService,
   type Evaluacion,
+  type PlantillaPosicionCatalogo,
   type Tecnologia,
 } from '../../services/api';
 import FormularioTecnologias from './Fase2FormularioTecnologias';
@@ -19,6 +20,30 @@ type AccionMasiva = 'anadir-tech' | 'quitar-tech' | 'tronco' | 'quitar-etiqueta'
 
 interface Fase2MultihabilidadEmbedProps {
   areaId: number;
+}
+
+/** Plantilla del catálogo que coincide con la búsqueda y aún no tiene ops en el área. */
+interface PlantillaSugerida {
+  plantilla: Evaluacion;
+  nivel: number | null;
+}
+
+interface PanelAsignacion {
+  plantilla: Evaluacion;
+  posiciones: PlantillaPosicionCatalogo[];
+  selectedNpIds: number[];
+}
+
+function nivelDePlantilla(p: Evaluacion): number | null {
+  // Preferir «Nivel N» del nombre (campo nivel a veces queda en 1 en legado).
+  const m = /^Nivel\s*([1-4])\b/i.exec(p.nombre || '');
+  if (m) {
+    return Number(m[1]);
+  }
+  if (p.nivel === 1 || p.nivel === 2 || p.nivel === 3 || p.nivel === 4) {
+    return p.nivel;
+  }
+  return null;
 }
 
 const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
@@ -41,12 +66,22 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     hecho: number;
     total: number;
   } | null>(null);
+  const [plantillasMatch, setPlantillasMatch] = useState<Evaluacion[]>([]);
+  const [buscandoPlantillas, setBuscandoPlantillas] = useState(false);
+  const [asignandoPlantillaId, setAsignandoPlantillaId] = useState<number | null>(
+    null,
+  );
+  const [opsIdsSeleccionadas, setOpsIdsSeleccionadas] = useState<number[]>([]);
+  const [panelAsignacion, setPanelAsignacion] = useState<PanelAsignacion | null>(
+    null,
+  );
+  const [cargandoAsignacion, setCargandoAsignacion] = useState(false);
 
   const cargarArea = useCallback(async (id: number) => {
     setError(null);
     const [techs, evaluaciones] = await Promise.all([
       apiService.getTecnologias({ area_id: id }),
-      apiService.getEvaluaciones({ area_id: id, es_plantilla: false }),
+      apiService.getEvaluacionesAll({ area_id: id, es_plantilla: false }),
     ]);
     setTecnologias(techs);
     setOps(evaluaciones);
@@ -59,8 +94,46 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     setPanelTechsAbierto(false);
     setFiltroTech('todos');
     setFiltroPosicion('todos');
+    setPlantillasMatch([]);
+    setOpsIdsSeleccionadas([]);
+    setPanelAsignacion(null);
     void cargarArea(areaId);
   }, [areaId, cargarArea]);
+
+  // Si la búsqueda no da ops del área, buscar plantillas del catálogo (Gestión de Plantillas).
+  useEffect(() => {
+    const q = busqueda.trim();
+    if (q.length < 2) {
+      setPlantillasMatch([]);
+      setBuscandoPlantillas(false);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(() => {
+      setBuscandoPlantillas(true);
+      void apiService
+        .getEvaluacionesAll({ es_plantilla: true, search: q })
+        .then((list) => {
+          if (!cancelled) {
+            setPlantillasMatch(list);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setPlantillasMatch([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setBuscandoPlantillas(false);
+          }
+        });
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [busqueda]);
 
   const techsActivas = useMemo(
     () => tecnologias.filter((t) => t.is_active),
@@ -139,6 +212,148 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     });
   }, [ops, busqueda, filtroNivel, filtroTech, filtroPosicion]);
 
+  const plantillasIdsEnArea = useMemo(() => {
+    const ids = new Set<number>();
+    ops.forEach((op) => {
+      if (op.plantilla != null) {
+        ids.add(op.plantilla);
+      }
+    });
+    return ids;
+  }, [ops]);
+
+  const plantillasSinAsignar: PlantillaSugerida[] = useMemo(() => {
+    const q = busqueda.trim().toLowerCase();
+    if (q.length < 2) {
+      return [];
+    }
+    return plantillasMatch
+      .filter((p) => {
+        if (!p.es_plantilla) {
+          return false;
+        }
+        if (plantillasIdsEnArea.has(p.id)) {
+          return false;
+        }
+        // Por nombre: por si la copia no trae plantilla_id (legado).
+        const nombre = (p.nombre || '').toLowerCase();
+        const yaHayCopia = ops.some(
+          (op) => (op.nombre || '').toLowerCase() === nombre,
+        );
+        if (yaHayCopia) {
+          return false;
+        }
+        return nombre.includes(q);
+      })
+      .map((plantilla) => ({
+        plantilla,
+        nivel: nivelDePlantilla(plantilla),
+      }))
+      .sort((a, b) =>
+        (a.plantilla.nombre || '').localeCompare(b.plantilla.nombre || '', 'es'),
+      );
+  }, [busqueda, plantillasMatch, plantillasIdsEnArea, ops]);
+
+  const opsSeleccionadasFiltradas = useMemo(
+    () => opsFiltradas.filter((op) => opsIdsSeleccionadas.includes(op.id)),
+    [opsFiltradas, opsIdsSeleccionadas],
+  );
+
+  const todasFiltradasSeleccionadas =
+    opsFiltradas.length > 0 &&
+    opsFiltradas.every((op) => opsIdsSeleccionadas.includes(op.id));
+
+  const toggleOpSeleccionada = (opId: number) => {
+    setOpsIdsSeleccionadas((prev) =>
+      prev.includes(opId) ? prev.filter((id) => id !== opId) : [...prev, opId],
+    );
+  };
+
+  const seleccionarTodasFiltradas = () => {
+    setOpsIdsSeleccionadas((prev) => {
+      const set = new Set(prev);
+      opsFiltradas.forEach((op) => set.add(op.id));
+      return Array.from(set);
+    });
+  };
+
+  const limpiarSeleccionFiltradas = () => {
+    const idsFiltradas = new Set(opsFiltradas.map((op) => op.id));
+    setOpsIdsSeleccionadas((prev) => prev.filter((id) => !idsFiltradas.has(id)));
+  };
+
+  const abrirPanelAsignacion = async (plantilla: Evaluacion) => {
+    if (asignandoPlantillaId != null || cargandoAsignacion) {
+      return;
+    }
+    setError(null);
+    setCargandoAsignacion(true);
+    try {
+      const catalogo = await apiService.getPlantillaCatalogoAreas(plantilla.id);
+      const areaCat = catalogo.find((a) => a.area_id === areaId);
+      const posiciones = areaCat?.posiciones ?? [];
+      if (posiciones.length === 0) {
+        setError(
+          `No hay posiciones activas del nivel de «${plantilla.nombre}» en esta área. Activa el nivel en la pestaña Posiciones.`,
+        );
+        setPanelAsignacion(null);
+        return;
+      }
+      setPanelAsignacion({
+        plantilla,
+        posiciones,
+        selectedNpIds: posiciones
+          .filter((p) => !p.asignada)
+          .map((p) => p.nivel_posicion_id),
+      });
+    } catch {
+      setError('No se pudo cargar las posiciones para asignar la plantilla.');
+    } finally {
+      setCargandoAsignacion(false);
+    }
+  };
+
+  const confirmarAsignacionPosiciones = async () => {
+    if (!panelAsignacion || asignandoPlantillaId != null) {
+      return;
+    }
+    const aCrear = panelAsignacion.posiciones.filter(
+      (p) =>
+        !p.asignada &&
+        panelAsignacion.selectedNpIds.includes(p.nivel_posicion_id),
+    );
+    if (aCrear.length === 0) {
+      setError('Elige al menos una posición sin asignar.');
+      return;
+    }
+    setAsignandoPlantillaId(panelAsignacion.plantilla.id);
+    setError(null);
+    let creadas = 0;
+    let fallos = 0;
+    try {
+      for (const pos of aCrear) {
+        try {
+          const res = await apiService.asignarPlantillaEnPosicion(
+            panelAsignacion.plantilla.id,
+            pos.nivel_posicion_id,
+          );
+          creadas += res.creadas;
+        } catch {
+          fallos += 1;
+        }
+      }
+      setPanelAsignacion(null);
+      await cargarArea(areaId);
+      if (fallos > 0) {
+        setError(
+          `Asignación parcial: ${creadas} creadas, ${fallos} con error.`,
+        );
+      }
+    } finally {
+      setAsignandoPlantillaId(null);
+    }
+  };
+
   const patchMarcarTronco = (
     op: Evaluacion,
     on: boolean,
@@ -201,8 +416,11 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
   };
 
   const aplicarMasivo = async (accion: AccionMasiva) => {
-    const destino = opsFiltradas;
+    const destino = opsSeleccionadasFiltradas;
     if (destino.length === 0 || bulkProgreso) {
+      setError(
+        'Selecciona una o más operaciones en la lista (paso 3) antes de aplicar.',
+      );
       return;
     }
     if (
@@ -220,10 +438,10 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
           `tech #${techMasivaId}`;
     const n = destino.length;
     const mensajes: Record<AccionMasiva, string> = {
-      'anadir-tech': `¿Añadir «${techNombre}» a las ${n} operaciones filtradas? (se quita Tronco si estaba)`,
-      'quitar-tech': `¿Quitar «${techNombre}» de las ${n} operaciones filtradas?`,
-      tronco: `¿Marcar Tronco en las ${n} operaciones filtradas? (se quitan tecnologías)`,
-      'quitar-etiqueta': `¿Quitar etiqueta (tronco/techs) de las ${n} operaciones filtradas?`,
+      'anadir-tech': `¿Añadir «${techNombre}» a las ${n} operaciones seleccionadas? (se quita Tronco si estaba)`,
+      'quitar-tech': `¿Quitar «${techNombre}» de las ${n} operaciones seleccionadas?`,
+      tronco: `¿Marcar Tronco en las ${n} operaciones seleccionadas? (se quitan tecnologías)`,
+      'quitar-etiqueta': `¿Quitar etiqueta (tronco/techs) de las ${n} operaciones seleccionadas?`,
     };
     if (!window.confirm(mensajes[accion])) {
       return;
@@ -386,7 +604,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
 
   const bulkDisabled =
     Boolean(bulkProgreso) ||
-    opsFiltradas.length === 0 ||
+    opsSeleccionadasFiltradas.length === 0 ||
     (necesitaTechMasiva && techMasivaId === '');
 
   return (
@@ -394,12 +612,88 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       {error && <p className="f2-embed-error">{error}</p>}
 
       <header className="f2-embed-intro">
-        <h3 className="f2-embed-intro__title">Etiquetar operaciones</h3>
+        <h3 className="f2-embed-intro__title">Operaciones del área</h3>
         <p className="f2-embed-intro__text">
-          1) Filtra · 2) Aplica un lote · 3) Revisa la tech en la lista (candados
-          por fila). Techs nuevas: Ajustes → Gestión de Tecnologías.
+          Aquí asignas plantillas a posiciones y etiquetas tech. 1) Filtra · 2)
+          Elige acción · 3) Marca solo las ops que quieras y aplica. Posiciones
+          (pestaña) solo crea la estructura de niveles; la carga de evaluaciones
+          es aquí.
         </p>
       </header>
+
+      {panelAsignacion && (
+        <section
+          className="f2-embed-plantillas-hint"
+          aria-label="Elegir posiciones"
+        >
+          <p className="f2-embed-plantillas-hint__title">
+            Asignar «{panelAsignacion.plantilla.nombre}» — elige posiciones
+          </p>
+          <ul className="f2-embed-plantillas-hint__list">
+            {panelAsignacion.posiciones.map((pos) => (
+              <li key={pos.nivel_posicion_id} className="f2-embed-plantillas-hint__row">
+                <label className="f2-embed-toggle">
+                  <input
+                    type="checkbox"
+                    disabled={
+                      pos.asignada || asignandoPlantillaId != null
+                    }
+                    checked={
+                      pos.asignada ||
+                      panelAsignacion.selectedNpIds.includes(
+                        pos.nivel_posicion_id,
+                      )
+                    }
+                    onChange={(e) => {
+                      if (pos.asignada) return;
+                      const id = pos.nivel_posicion_id;
+                      setPanelAsignacion((prev) => {
+                        if (!prev) return prev;
+                        const next = e.target.checked
+                          ? [...prev.selectedNpIds, id]
+                          : prev.selectedNpIds.filter((x) => x !== id);
+                        return { ...prev, selectedNpIds: next };
+                      });
+                    }}
+                  />
+                  <span>
+                    {pos.posicion_name}
+                    {pos.asignada ? ' (ya asignada)' : ''}
+                  </span>
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div className="f2-embed-bulk__row">
+            <button
+              type="button"
+              className="f2-embed-plantillas-hint__btn"
+              disabled={asignandoPlantillaId != null}
+              onClick={() => void confirmarAsignacionPosiciones()}
+            >
+              {asignandoPlantillaId != null
+                ? 'Asignando…'
+                : `Crear en ${
+                    panelAsignacion.posiciones.filter(
+                      (p) =>
+                        !p.asignada &&
+                        panelAsignacion.selectedNpIds.includes(
+                          p.nivel_posicion_id,
+                        ),
+                    ).length
+                  } posición(es)`}
+            </button>
+            <button
+              type="button"
+              className="f2-embed-bulk__btn"
+              disabled={asignandoPlantillaId != null}
+              onClick={() => setPanelAsignacion(null)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </section>
+      )}
 
       <details
         className="f2-embed-advanced"
@@ -533,14 +827,33 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
         <div className="f2-embed-panel__head">
           <span className="f2-embed-panel__step">2</span>
           <h4 id="f2-lote-title" className="f2-embed-panel__title">
-            Aplicar a filtradas
+            Aplicar a seleccionadas
           </h4>
           <span className="f2-embed-panel__meta">
-            {opsFiltradas.length} op{opsFiltradas.length === 1 ? '' : 's'}
+            {opsSeleccionadasFiltradas.length} sel. / {opsFiltradas.length}{' '}
+            filtradas
           </span>
         </div>
         <div className="f2-embed-panel__body f2-embed-bulk">
+          <p className="f2-embed-bulk__hint">
+            Marca en la lista solo las operaciones que quieres cambiar. No se
+            aplica a todas las filtradas automáticamente.
+          </p>
           <div className="f2-embed-bulk__row">
+            <button
+              type="button"
+              className="f2-embed-bulk__btn"
+              disabled={opsFiltradas.length === 0 || Boolean(bulkProgreso)}
+              onClick={() =>
+                todasFiltradasSeleccionadas
+                  ? limpiarSeleccionFiltradas()
+                  : seleccionarTodasFiltradas()
+              }
+            >
+              {todasFiltradasSeleccionadas
+                ? 'Quitar selección'
+                : 'Seleccionar filtradas'}
+            </button>
             <label className="f2-embed-bulk__tech">
               <span className="f2-embed-bulk__label">Qué hacer</span>
               <select
@@ -584,7 +897,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
             >
               {bulkProgreso
                 ? `${bulkProgreso.hecho}/${bulkProgreso.total}…`
-                : `Aplicar a ${opsFiltradas.length}`}
+                : `Aplicar a ${opsSeleccionadasFiltradas.length}`}
             </button>
           </div>
           {bulkProgreso && (
@@ -611,13 +924,23 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
             const guardando = savingId === op.id || Boolean(bulkProgreso);
             const tieneCandado = Boolean(op.es_prerrequisito_seguridad);
             const labels = etiquetasOp(op);
+            const marcada = opsIdsSeleccionadas.includes(op.id);
 
             return (
               <li key={op.id} className="f2-embed-op-item">
                 <div
-                  className={`f2-embed-op-card${candadosAbiertos ? ' is-active' : ''}`}
+                  className={`f2-embed-op-card${candadosAbiertos ? ' is-active' : ''}${marcada ? ' is-selected' : ''}`}
                 >
                   <div className="f2-embed-op-card__main">
+                    <label className="f2-embed-op-row__check">
+                      <input
+                        type="checkbox"
+                        checked={marcada}
+                        disabled={Boolean(bulkProgreso)}
+                        onChange={() => toggleOpSeleccionada(op.id)}
+                        aria-label={`Seleccionar ${op.nombre}`}
+                      />
+                    </label>
                     <span className="f2-embed-op-row__nivel">
                       {nivelOp != null ? `N${nivelOp}` : 'N?'}
                     </span>
@@ -664,8 +987,87 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
           })}
         </ul>
         {opsFiltradas.length === 0 && (
-          <p className="f2-embed-empty">No hay operaciones con ese filtro.</p>
+          <div className="f2-embed-empty-block">
+            <p className="f2-embed-empty">No hay operaciones con ese filtro.</p>
+            {busqueda.trim().length >= 2 && (
+              <div className="f2-embed-plantillas-hint">
+                {buscandoPlantillas ? (
+                  <p className="f2-embed-empty">Buscando en plantillas…</p>
+                ) : plantillasSinAsignar.length > 0 ? (
+                  <>
+                    <p className="f2-embed-plantillas-hint__title">
+                      Hay {plantillasSinAsignar.length} plantilla
+                      {plantillasSinAsignar.length === 1 ? '' : 's'} en el catálogo
+                      con «{busqueda.trim()}» sin operación en esta área:
+                    </p>
+                    <ul className="f2-embed-plantillas-hint__list">
+                      {plantillasSinAsignar.map(({ plantilla, nivel }) => (
+                        <li key={plantilla.id} className="f2-embed-plantillas-hint__row">
+                          <span className="f2-embed-plantillas-hint__nombre">
+                            {nivel != null ? `N${nivel} · ` : ''}
+                            {plantilla.nombre}
+                          </span>
+                          <button
+                            type="button"
+                            className="f2-embed-plantillas-hint__btn"
+                            disabled={
+                              asignandoPlantillaId != null ||
+                              cargandoAsignacion
+                            }
+                            onClick={() => void abrirPanelAsignacion(plantilla)}
+                          >
+                            {cargandoAsignacion
+                              ? 'Cargando…'
+                              : 'Elegir posiciones'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="f2-embed-plantillas-hint__foot">
+                      Elige solo las posiciones donde debe existir la operación
+                      (no se asigna a todas por defecto).
+                    </p>
+                  </>
+                ) : (
+                  <p className="f2-embed-empty">
+                    Tampoco hay plantillas del catálogo con ese texto. Si la
+                    plantilla existe, confírmala en Gestión de Plantillas.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
         )}
+        {opsFiltradas.length > 0 &&
+          busqueda.trim().length >= 2 &&
+          plantillasSinAsignar.length > 0 && (
+            <div className="f2-embed-plantillas-hint f2-embed-plantillas-hint--aside">
+              <p className="f2-embed-plantillas-hint__title">
+                Otras plantillas con «{busqueda.trim()}» aún no asignadas a este
+                área ({plantillasSinAsignar.length}):
+              </p>
+              <ul className="f2-embed-plantillas-hint__list">
+                {plantillasSinAsignar.slice(0, 8).map(({ plantilla, nivel }) => (
+                  <li key={plantilla.id} className="f2-embed-plantillas-hint__row">
+                    <span className="f2-embed-plantillas-hint__nombre">
+                      {nivel != null ? `N${nivel} · ` : ''}
+                      {plantilla.nombre}
+                    </span>
+                    <button
+                      type="button"
+                      className="f2-embed-plantillas-hint__btn"
+                      disabled={
+                        asignandoPlantillaId != null || cargandoAsignacion
+                      }
+                      onClick={() => void abrirPanelAsignacion(plantilla)}
+                    >
+                      {cargandoAsignacion ? 'Cargando…' : 'Elegir posiciones'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
       </section>
     </div>
   );

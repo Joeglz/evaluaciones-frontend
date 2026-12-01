@@ -171,22 +171,24 @@ const AreaManagement: React.FC = () => {
     posiciones: [] as PosicionNested[]
   });
 
-  // Debounce para la búsqueda
+  // Carga inicial (y al volver a la lista). La búsqueda/filtro es en cliente:
+  // evita re-pegar al API en cada tecla (en prod fallaba con "Error al cargar áreas").
   useEffect(() => {
-    const timeoutId = setTimeout(() => {
+    if (currentView === 'list') {
       loadAreas();
-    }, 500);
-
-    return () => clearTimeout(timeoutId);
-  }, [searchTerm, statusFilter]);
-
-  // Indicador de búsqueda cuando hay cambios en los filtros
-  useEffect(() => {
-    if (searchTerm || statusFilter) {
-      setSearching(true);
     }
-  }, [searchTerm, statusFilter]);
+  }, [currentView]);
 
+  const filteredAreas = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return areas.filter((area) => {
+      if (statusFilter === 'active' && !area.is_active) return false;
+      if (statusFilter === 'inactive' && area.is_active) return false;
+      if (!q) return true;
+      const name = (area.name || '').toLowerCase();
+      return name.includes(q);
+    });
+  }, [areas, searchTerm, statusFilter]);
   useEffect(() => {
     if (currentView !== 'list' || loading) {
       setShowBackToTop(false);
@@ -241,16 +243,17 @@ const AreaManagement: React.FC = () => {
       } else {
         setSearching(true);
       }
-      
-      const params: any = {};
-      if (searchTerm) params.search = searchTerm;
-      if (statusFilter) params.is_active = statusFilter === 'active';
-      
-      const data = await apiService.getAreas(params);
-      setAreas(data);
+
+      const data = await apiService.getAreas();
+      setAreas(Array.isArray(data) ? data : []);
       setError(null);
     } catch (err) {
-      setError('Error al cargar áreas');
+      const status = (err as { status?: number } | null)?.status;
+      setError(
+        status
+          ? `Error al cargar áreas (HTTP ${status})`
+          : 'Error al cargar áreas'
+      );
       console.error(err);
     } finally {
       setLoading(false);
@@ -345,24 +348,30 @@ const AreaManagement: React.FC = () => {
   };
 
   const openEditModal = async (area: Area) => {
-    setSelectedArea(area);
     setEditErrors({});
-    const gruposConSupervisores = (area.grupos || []).map((g) => ({
+    let areaDetalle = area;
+    try {
+      areaDetalle = await apiService.getArea(area.id);
+    } catch (err) {
+      console.error('No se pudo refrescar el área; se usa la copia en memoria', err);
+    }
+    setSelectedArea(areaDetalle);
+    const gruposConSupervisores = (areaDetalle.grupos || []).map((g) => ({
       name: g.name,
       is_active: g.is_active ?? true,
       supervisores: (g.supervisores ?? []).map((s) => s.id)
     }));
 
     setEditForm({
-      name: area.name,
-      is_active: area.is_active,
-      include_onboarding: (area as Area & { include_onboarding?: boolean }).include_onboarding !== false,
-      tipo_area: area.tipo_area === 'soporte' ? 'soporte' : 'produccion',
+      name: areaDetalle.name,
+      is_active: areaDetalle.is_active,
+      include_onboarding: (areaDetalle as Area & { include_onboarding?: boolean }).include_onboarding !== false,
+      tipo_area: areaDetalle.tipo_area === 'soporte' ? 'soporte' : 'produccion',
       fase2_activa: true,
-      n4_basicas_requeridas: area.n4_basicas_requeridas ?? 5,
-      n4_complejas_requeridas: area.n4_complejas_requeridas ?? 3,
+      n4_basicas_requeridas: areaDetalle.n4_basicas_requeridas ?? 5,
+      n4_complejas_requeridas: areaDetalle.n4_complejas_requeridas ?? 3,
       grupos: gruposConSupervisores,
-      posiciones: area.posiciones || []
+      posiciones: areaDetalle.posiciones || []
     });
     
     if (supervisoresDisponibles.length === 0) {
@@ -375,10 +384,10 @@ const AreaManagement: React.FC = () => {
     setNivelTabPorPosicion({});
     
     // Cargar niveles y evaluaciones para cada posición existente
-    if (area.posiciones && area.posiciones.length > 0) {
-      await loadNivelesYEvaluaciones(area.posiciones.map(p => p.id));
+    if (areaDetalle.posiciones && areaDetalle.posiciones.length > 0) {
+      await loadNivelesYEvaluaciones(areaDetalle.posiciones.map((p) => p.id));
     }
-    
+
     // Cargar plantillas de evaluaciones
     await loadEvaluacionesPlantillas();
   };
@@ -1541,7 +1550,7 @@ const AreaManagement: React.FC = () => {
         <>
       <div className="area-management-toolbar">
         <div className="area-management-toolbar-title">
-          <h2>Áreas <span className="area-management-toolbar-count">({areas.length})</span></h2>
+          <h2>Áreas <span className="area-management-toolbar-count">({filteredAreas.length})</span></h2>
           <button
             className="btn-primary area-management-toolbar-cta"
             onClick={openCreateAreaModal}
@@ -1616,7 +1625,7 @@ const AreaManagement: React.FC = () => {
       {error && <div className="error-message">{error}</div>}
 
       <div className="areas-card-grid">
-        {areas.map((area) => (
+        {filteredAreas.map((area) => (
           <button
             key={area.id}
             type="button"
@@ -1648,7 +1657,7 @@ const AreaManagement: React.FC = () => {
             </tr>
           </thead>
           <tbody>
-            {areas.map((area) => (
+            {filteredAreas.map((area) => (
               <tr 
                 key={area.id}
                 className="area-row-clickable"
@@ -1833,6 +1842,27 @@ const AreaManagement: React.FC = () => {
                     <FaPlus /> Agregar
                   </button>
                 </div>
+                  <p className="section-hint" style={{ margin: '0 0 0.75rem', fontSize: '0.85rem', color: '#64748b' }}>
+                    Aquí creas posiciones y activas niveles. Para asignar evaluaciones
+                    y tecnologías usa la pestaña{' '}
+                    <button
+                      type="button"
+                      className="btn-link"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#e12026',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        padding: 0,
+                        textDecoration: 'underline',
+                      }}
+                      onClick={() => setEditTab('multihabilidad')}
+                    >
+                      Multihabilidad
+                    </button>
+                    .
+                  </p>
 
                   {editForm.posiciones.length === 0 ? (
                     <div className="section-empty">
@@ -1983,11 +2013,9 @@ const AreaManagement: React.FC = () => {
                                           <button
                                             type="button"
                                             className="btn-primary btn-sm btn-add-evaluacion"
-                                            onClick={() =>
-                                              abrirModalAgregarEvaluacion(nivelExistente.id, posicionId)
-                                            }
+                                            onClick={() => setEditTab('multihabilidad')}
                                           >
-                                            <FaPlus /> Agregar evaluación
+                                            Asignar en Multihabilidad
                                           </button>
                                           <button
                                             type="button"
