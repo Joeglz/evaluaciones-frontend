@@ -68,6 +68,11 @@ const AreaManagement: React.FC = () => {
   const [editTab, setEditTab] = useState<AreaEditTab>('general');
   const [posicionExpandidaKey, setPosicionExpandidaKey] = useState<string | null>(null);
   const [nivelTabPorPosicion, setNivelTabPorPosicion] = useState<Record<string, number>>({});
+  /** Atajo Posiciones → Operaciones (Multihabilidad). */
+  const [multiFocus, setMultiFocus] = useState<{
+    posicionId: number;
+    nivel: number;
+  } | null>(null);
   
   // Área seleccionada
   const [selectedArea, setSelectedArea] = useState<Area | null>(null);
@@ -1707,7 +1712,7 @@ const AreaManagement: React.FC = () => {
                     { id: 'general' as const, label: 'General' },
                     { id: 'grupos' as const, label: `Grupos (${editForm.grupos.length})` },
                     { id: 'posiciones' as const, label: `Posiciones (${editForm.posiciones.length})` },
-                    { id: 'multihabilidad' as const, label: 'Multihabilidad' },
+                    { id: 'multihabilidad' as const, label: 'Operaciones' },
                     { id: 'examenes' as const, label: 'Exámenes' },
                   ] as const
                 ).map((tab) => (
@@ -1843,8 +1848,8 @@ const AreaManagement: React.FC = () => {
                   </button>
                 </div>
                   <p className="section-hint" style={{ margin: '0 0 0.75rem', fontSize: '0.85rem', color: '#64748b' }}>
-                    Aquí creas posiciones y activas niveles. Para asignar evaluaciones
-                    y tecnologías usa la pestaña{' '}
+                    Aquí creas posiciones y activas niveles. Para cargar recetas y
+                    tecnologías usa{' '}
                     <button
                       type="button"
                       className="btn-link"
@@ -1857,9 +1862,12 @@ const AreaManagement: React.FC = () => {
                         padding: 0,
                         textDecoration: 'underline',
                       }}
-                      onClick={() => setEditTab('multihabilidad')}
+                      onClick={() => {
+                        setMultiFocus(null);
+                        setEditTab('multihabilidad');
+                      }}
                     >
-                      Multihabilidad
+                      Operaciones
                     </button>
                     .
                   </p>
@@ -2013,9 +2021,15 @@ const AreaManagement: React.FC = () => {
                                           <button
                                             type="button"
                                             className="btn-primary btn-sm btn-add-evaluacion"
-                                            onClick={() => setEditTab('multihabilidad')}
+                                            onClick={() => {
+                                              setMultiFocus({
+                                                posicionId,
+                                                nivel: nivelNum,
+                                              });
+                                              setEditTab('multihabilidad');
+                                            }}
                                           >
-                                            Asignar en Multihabilidad
+                                            Cargar recetas aquí
                                           </button>
                                           <button
                                             type="button"
@@ -2107,7 +2121,12 @@ const AreaManagement: React.FC = () => {
 
               {editTab === 'multihabilidad' && selectedArea && (
                 <section className="edit-section edit-section--flat edit-section--multihabilidad">
-                  <Fase2MultihabilidadEmbed areaId={selectedArea.id} />
+                  <Fase2MultihabilidadEmbed
+                    areaId={selectedArea.id}
+                    initialPosicionId={multiFocus?.posicionId ?? null}
+                    initialNivel={multiFocus?.nivel ?? null}
+                    onConsumedInitial={() => setMultiFocus(null)}
+                  />
                 </section>
               )}
 

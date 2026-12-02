@@ -20,18 +20,35 @@ type AccionMasiva = 'anadir-tech' | 'quitar-tech' | 'tronco' | 'quitar-etiqueta'
 
 interface Fase2MultihabilidadEmbedProps {
   areaId: number;
+  /** Atajo desde Posiciones: prefiltra lista. */
+  initialPosicionId?: number | null;
+  initialNivel?: number | null;
+  initialBusqueda?: string;
+  onConsumedInitial?: () => void;
 }
 
-/** Plantilla del catálogo que coincide con la búsqueda y aún no tiene ops en el área. */
 interface PlantillaSugerida {
   plantilla: Evaluacion;
   nivel: number | null;
 }
 
-interface PanelAsignacion {
-  plantilla: Evaluacion;
-  posiciones: PlantillaPosicionCatalogo[];
-  selectedNpIds: number[];
+/** Posición unificada al cargar varias plantillas (puede haber N1 y N2). */
+interface PosicionCargaOpcion {
+  key: string;
+  posicion_id: number;
+  posicion_name: string;
+  nivel: number;
+  porPlantilla: Record<
+    number,
+    { nivel_posicion_id: number; asignada: boolean }
+  >;
+}
+
+interface PanelCarga {
+  plantillas: Evaluacion[];
+  posiciones: PosicionCargaOpcion[];
+  selectedKeys: string[];
+  techId: number | '' | 'tronco';
 }
 
 function nivelDePlantilla(p: Evaluacion): number | null {
@@ -48,6 +65,10 @@ function nivelDePlantilla(p: Evaluacion): number | null {
 
 const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
   areaId,
+  initialPosicionId = null,
+  initialNivel = null,
+  initialBusqueda = '',
+  onConsumedInitial,
 }) => {
   const [tecnologias, setTecnologias] = useState<Tecnologia[]>([]);
   const [ops, setOps] = useState<Evaluacion[]>([]);
@@ -68,13 +89,10 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
   } | null>(null);
   const [plantillasMatch, setPlantillasMatch] = useState<Evaluacion[]>([]);
   const [buscandoPlantillas, setBuscandoPlantillas] = useState(false);
-  const [asignandoPlantillaId, setAsignandoPlantillaId] = useState<number | null>(
-    null,
-  );
+  const [guardandoCarga, setGuardandoCarga] = useState(false);
   const [opsIdsSeleccionadas, setOpsIdsSeleccionadas] = useState<number[]>([]);
-  const [panelAsignacion, setPanelAsignacion] = useState<PanelAsignacion | null>(
-    null,
-  );
+  const [plantillaIdsMarcadas, setPlantillaIdsMarcadas] = useState<number[]>([]);
+  const [panelCarga, setPanelCarga] = useState<PanelCarga | null>(null);
   const [cargandoAsignacion, setCargandoAsignacion] = useState(false);
 
   const cargarArea = useCallback(async (id: number) => {
@@ -94,18 +112,51 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     setPanelTechsAbierto(false);
     setFiltroTech('todos');
     setFiltroPosicion('todos');
+    setFiltroNivel('todos');
+    setBusqueda('');
     setPlantillasMatch([]);
     setOpsIdsSeleccionadas([]);
-    setPanelAsignacion(null);
+    setPlantillaIdsMarcadas([]);
+    setPanelCarga(null);
     void cargarArea(areaId);
   }, [areaId, cargarArea]);
 
-  // Si la búsqueda no da ops del área, buscar plantillas del catálogo (Gestión de Plantillas).
+  useEffect(() => {
+    if (!cargado) {
+      return;
+    }
+    if (
+      initialPosicionId == null &&
+      initialNivel == null &&
+      !initialBusqueda
+    ) {
+      return;
+    }
+    if (initialPosicionId != null) {
+      setFiltroPosicion(initialPosicionId);
+    }
+    if (initialNivel != null) {
+      setFiltroNivel(initialNivel);
+    }
+    if (initialBusqueda) {
+      setBusqueda(initialBusqueda);
+    }
+    onConsumedInitial?.();
+  }, [
+    cargado,
+    initialPosicionId,
+    initialNivel,
+    initialBusqueda,
+    onConsumedInitial,
+  ]);
+
+  // Catálogo de plantillas al buscar (para cargar recetas).
   useEffect(() => {
     const q = busqueda.trim();
     if (q.length < 2) {
       setPlantillasMatch([]);
       setBuscandoPlantillas(false);
+      setPlantillaIdsMarcadas([]);
       return;
     }
     let cancelled = false;
@@ -222,7 +273,8 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     return ids;
   }, [ops]);
 
-  const plantillasSinAsignar: PlantillaSugerida[] = useMemo(() => {
+  /** Plantillas del catálogo que coinciden con la búsqueda (para marcar y cargar). */
+  const plantillasParaCargar: PlantillaSugerida[] = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
     if (q.length < 2) {
       return [];
@@ -232,18 +284,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
         if (!p.es_plantilla) {
           return false;
         }
-        if (plantillasIdsEnArea.has(p.id)) {
-          return false;
-        }
-        // Por nombre: por si la copia no trae plantilla_id (legado).
-        const nombre = (p.nombre || '').toLowerCase();
-        const yaHayCopia = ops.some(
-          (op) => (op.nombre || '').toLowerCase() === nombre,
-        );
-        if (yaHayCopia) {
-          return false;
-        }
-        return nombre.includes(q);
+        return (p.nombre || '').toLowerCase().includes(q);
       })
       .map((plantilla) => ({
         plantilla,
@@ -252,7 +293,15 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       .sort((a, b) =>
         (a.plantilla.nombre || '').localeCompare(b.plantilla.nombre || '', 'es'),
       );
-  }, [busqueda, plantillasMatch, plantillasIdsEnArea, ops]);
+  }, [busqueda, plantillasMatch]);
+
+  const plantillasPendientesEnArea = useMemo(
+    () =>
+      plantillasParaCargar.filter(
+        (p) => !plantillasIdsEnArea.has(p.plantilla.id),
+      ),
+    [plantillasParaCargar, plantillasIdsEnArea],
+  );
 
   const opsSeleccionadasFiltradas = useMemo(
     () => opsFiltradas.filter((op) => opsIdsSeleccionadas.includes(op.id)),
@@ -282,75 +331,189 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     setOpsIdsSeleccionadas((prev) => prev.filter((id) => !idsFiltradas.has(id)));
   };
 
-  const abrirPanelAsignacion = async (plantilla: Evaluacion) => {
-    if (asignandoPlantillaId != null || cargandoAsignacion) {
+  const togglePlantillaMarcada = (id: number) => {
+    setPlantillaIdsMarcadas((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const abrirPanelCarga = async (plantillas?: Evaluacion[]) => {
+    if (guardandoCarga || cargandoAsignacion) {
+      return;
+    }
+    const lista =
+      plantillas ??
+      plantillasParaCargar
+        .filter((p) => plantillaIdsMarcadas.includes(p.plantilla.id))
+        .map((p) => p.plantilla);
+    if (lista.length === 0) {
+      setError('Marca al menos una receta (plantilla) del catálogo.');
       return;
     }
     setError(null);
     setCargandoAsignacion(true);
     try {
-      const catalogo = await apiService.getPlantillaCatalogoAreas(plantilla.id);
-      const areaCat = catalogo.find((a) => a.area_id === areaId);
-      const posiciones = areaCat?.posiciones ?? [];
+      const catalogs = await Promise.all(
+        lista.map(async (pl) => {
+          const cat = await apiService.getPlantillaCatalogoAreas(pl.id);
+          const areaCat = cat.find((a) => a.area_id === areaId);
+          return {
+            plantilla: pl,
+            posiciones: (areaCat?.posiciones ?? []) as PlantillaPosicionCatalogo[],
+          };
+        }),
+      );
+      const map = new Map<string, PosicionCargaOpcion>();
+      for (const { plantilla, posiciones } of catalogs) {
+        const nivel = nivelDePlantilla(plantilla);
+        for (const pos of posiciones) {
+          const key = `${pos.posicion_id}-${nivel ?? 'x'}`;
+          const actual = map.get(key) ?? {
+            key,
+            posicion_id: pos.posicion_id,
+            posicion_name: pos.posicion_name,
+            nivel: nivel ?? 0,
+            porPlantilla: {},
+          };
+          actual.porPlantilla[plantilla.id] = {
+            nivel_posicion_id: pos.nivel_posicion_id,
+            asignada: pos.asignada,
+          };
+          map.set(key, actual);
+        }
+      }
+      const posiciones = Array.from(map.values()).sort((a, b) => {
+        const byNivel = a.nivel - b.nivel;
+        if (byNivel !== 0) return byNivel;
+        return a.posicion_name.localeCompare(b.posicion_name, 'es');
+      });
       if (posiciones.length === 0) {
         setError(
-          `No hay posiciones activas del nivel de «${plantilla.nombre}» en esta área. Activa el nivel en la pestaña Posiciones.`,
+          'No hay posiciones activas del nivel de esas plantillas. Activa el nivel en la pestaña Posiciones.',
         );
-        setPanelAsignacion(null);
+        setPanelCarga(null);
         return;
       }
-      setPanelAsignacion({
-        plantilla,
+      const selectedKeys = posiciones
+        .filter((p) =>
+          Object.values(p.porPlantilla).some((x) => !x.asignada),
+        )
+        .map((p) => p.key);
+      setPanelCarga({
+        plantillas: lista,
         posiciones,
-        selectedNpIds: posiciones
-          .filter((p) => !p.asignada)
-          .map((p) => p.nivel_posicion_id),
+        selectedKeys,
+        techId: '',
       });
     } catch {
-      setError('No se pudo cargar las posiciones para asignar la plantilla.');
+      setError('No se pudieron cargar las posiciones para esas recetas.');
     } finally {
       setCargandoAsignacion(false);
     }
   };
 
-  const confirmarAsignacionPosiciones = async () => {
-    if (!panelAsignacion || asignandoPlantillaId != null) {
+  const confirmarCargaRecetas = async () => {
+    if (!panelCarga || guardandoCarga) {
       return;
     }
-    const aCrear = panelAsignacion.posiciones.filter(
-      (p) =>
-        !p.asignada &&
-        panelAsignacion.selectedNpIds.includes(p.nivel_posicion_id),
+    const elegidas = panelCarga.posiciones.filter((p) =>
+      panelCarga.selectedKeys.includes(p.key),
     );
-    if (aCrear.length === 0) {
-      setError('Elige al menos una posición sin asignar.');
+    if (elegidas.length === 0) {
+      setError('Elige al menos una posición.');
       return;
     }
-    setAsignandoPlantillaId(panelAsignacion.plantilla.id);
+    setGuardandoCarga(true);
     setError(null);
     let creadas = 0;
+    let omitidas = 0;
     let fallos = 0;
+    const nombresCreados = new Set<string>();
     try {
-      for (const pos of aCrear) {
-        try {
-          const res = await apiService.asignarPlantillaEnPosicion(
-            panelAsignacion.plantilla.id,
-            pos.nivel_posicion_id,
-          );
-          creadas += res.creadas;
-        } catch {
-          fallos += 1;
+      for (const pl of panelCarga.plantillas) {
+        for (const pos of elegidas) {
+          const link = pos.porPlantilla[pl.id];
+          if (!link) {
+            continue;
+          }
+          if (link.asignada) {
+            omitidas += 1;
+            continue;
+          }
+          try {
+            const res = await apiService.asignarPlantillaEnPosicion(
+              pl.id,
+              link.nivel_posicion_id,
+            );
+            creadas += res.creadas;
+            if (res.creadas > 0) {
+              nombresCreados.add((pl.nombre || '').toLowerCase());
+            }
+          } catch {
+            fallos += 1;
+          }
         }
       }
-      setPanelAsignacion(null);
       await cargarArea(areaId);
+      // Recargar ops frescas para etiquetar
+      const opsFrescas = await apiService.getEvaluacionesAll({
+        area_id: areaId,
+        es_plantilla: false,
+      });
+      setOps(opsFrescas);
+      const nuevas = opsFrescas.filter((op) =>
+        nombresCreados.has((op.nombre || '').toLowerCase()),
+      );
+      if (panelCarga.techId === 'tronco' && nuevas.length > 0) {
+        for (const op of nuevas) {
+          try {
+            const updated = await apiService.patchEvaluacion(op.id, {
+              es_tronco_comun: true,
+              tecnologia_ids: [],
+              es_prerrequisito_seguridad: Boolean(op.es_prerrequisito_seguridad),
+              tronco_prioritario: Boolean(op.tronco_prioritario),
+              nivel_seguridad: op.nivel_seguridad ?? null,
+            });
+            setOps((prev) =>
+              prev.map((e) => (e.id === op.id ? { ...e, ...updated } : e)),
+            );
+          } catch {
+            fallos += 1;
+          }
+        }
+      } else if (typeof panelCarga.techId === 'number' && nuevas.length > 0) {
+        const techId = panelCarga.techId;
+        for (const op of nuevas) {
+          try {
+            const actuales = idsDeOp(op);
+            const next = Array.from(new Set([...actuales, techId]));
+            const updated = await apiService.patchEvaluacion(op.id, {
+              es_tronco_comun: false,
+              tecnologia_ids: next,
+              es_prerrequisito_seguridad: false,
+              tronco_prioritario: false,
+              nivel_seguridad: null,
+            });
+            setOps((prev) =>
+              prev.map((e) => (e.id === op.id ? { ...e, ...updated } : e)),
+            );
+          } catch {
+            fallos += 1;
+          }
+        }
+      }
+      setOpsIdsSeleccionadas(nuevas.map((o) => o.id));
+      setPanelCarga(null);
+      setPlantillaIdsMarcadas([]);
       if (fallos > 0) {
         setError(
-          `Asignación parcial: ${creadas} creadas, ${fallos} con error.`,
+          `Carga parcial: ${creadas} creadas, ${omitidas} ya existían, ${fallos} con error.`,
         );
+      } else if (creadas === 0 && omitidas > 0) {
+        setError('Esas recetas ya estaban en las posiciones elegidas.');
       }
     } finally {
-      setAsignandoPlantillaId(null);
+      setGuardandoCarga(false);
     }
   };
 
@@ -612,82 +775,116 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       {error && <p className="f2-embed-error">{error}</p>}
 
       <header className="f2-embed-intro">
-        <h3 className="f2-embed-intro__title">Operaciones del área</h3>
+        <h3 className="f2-embed-intro__title">Operaciones — cargar y etiquetar</h3>
         <p className="f2-embed-intro__text">
-          Aquí asignas plantillas a posiciones y etiquetas tech. 1) Filtra · 2)
-          Elige acción · 3) Marca solo las ops que quieras y aplica. Posiciones
-          (pestaña) solo crea la estructura de niveles; la carga de evaluaciones
-          es aquí.
+          Busca una receta → marca las que quieras → elige posiciones y tech →
+          Guardar. Para retocar tech de ops ya cargadas: marca filas abajo y usa
+          el paso 2. La pestaña Posiciones solo activa niveles/puestos.
         </p>
       </header>
 
-      {panelAsignacion && (
+      {panelCarga && (
         <section
           className="f2-embed-plantillas-hint"
-          aria-label="Elegir posiciones"
+          aria-label="Confirmar carga de recetas"
         >
           <p className="f2-embed-plantillas-hint__title">
-            Asignar «{panelAsignacion.plantilla.nombre}» — elige posiciones
+            Cargar {panelCarga.plantillas.length} receta
+            {panelCarga.plantillas.length === 1 ? '' : 's'} — elige dónde y tech
           </p>
           <ul className="f2-embed-plantillas-hint__list">
-            {panelAsignacion.posiciones.map((pos) => (
-              <li key={pos.nivel_posicion_id} className="f2-embed-plantillas-hint__row">
-                <label className="f2-embed-toggle">
-                  <input
-                    type="checkbox"
-                    disabled={
-                      pos.asignada || asignandoPlantillaId != null
-                    }
-                    checked={
-                      pos.asignada ||
-                      panelAsignacion.selectedNpIds.includes(
-                        pos.nivel_posicion_id,
-                      )
-                    }
-                    onChange={(e) => {
-                      if (pos.asignada) return;
-                      const id = pos.nivel_posicion_id;
-                      setPanelAsignacion((prev) => {
-                        if (!prev) return prev;
-                        const next = e.target.checked
-                          ? [...prev.selectedNpIds, id]
-                          : prev.selectedNpIds.filter((x) => x !== id);
-                        return { ...prev, selectedNpIds: next };
-                      });
-                    }}
-                  />
-                  <span>
-                    {pos.posicion_name}
-                    {pos.asignada ? ' (ya asignada)' : ''}
-                  </span>
-                </label>
+            {panelCarga.plantillas.map((pl) => (
+              <li key={pl.id} className="f2-embed-plantillas-hint__nombre">
+                {pl.nombre}
               </li>
             ))}
           </ul>
+          <p className="f2-embed-plantillas-hint__title">Posiciones</p>
+          <ul className="f2-embed-plantillas-hint__list">
+            {panelCarga.posiciones.map((pos) => {
+              const todasAsignadas = Object.values(pos.porPlantilla).every(
+                (x) => x.asignada,
+              );
+              return (
+                <li key={pos.key} className="f2-embed-plantillas-hint__row">
+                  <label className="f2-embed-toggle">
+                    <input
+                      type="checkbox"
+                      disabled={todasAsignadas || guardandoCarga}
+                      checked={
+                        todasAsignadas ||
+                        panelCarga.selectedKeys.includes(pos.key)
+                      }
+                      onChange={(e) => {
+                        if (todasAsignadas) return;
+                        setPanelCarga((prev) => {
+                          if (!prev) return prev;
+                          const next = e.target.checked
+                            ? [...prev.selectedKeys, pos.key]
+                            : prev.selectedKeys.filter((k) => k !== pos.key);
+                          return { ...prev, selectedKeys: next };
+                        });
+                      }}
+                    />
+                    <span>
+                      N{pos.nivel} · {pos.posicion_name}
+                      {todasAsignadas ? ' (ya asignada)' : ''}
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          <label className="f2-embed-bulk__tech">
+            <span className="f2-embed-bulk__label">Tecnología (opcional)</span>
+            <select
+              value={
+                panelCarga.techId === ''
+                  ? ''
+                  : String(panelCarga.techId)
+              }
+              disabled={guardandoCarga}
+              onChange={(e) => {
+                const v = e.target.value;
+                setPanelCarga((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        techId:
+                          v === ''
+                            ? ''
+                            : v === 'tronco'
+                              ? 'tronco'
+                              : Number(v),
+                      }
+                    : prev,
+                );
+              }}
+              aria-label="Tecnología al cargar"
+            >
+              <option value="">Sin etiqueta ahora</option>
+              <option value="tronco">Tronco</option>
+              {techsActivas.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="f2-embed-bulk__row">
             <button
               type="button"
               className="f2-embed-plantillas-hint__btn"
-              disabled={asignandoPlantillaId != null}
-              onClick={() => void confirmarAsignacionPosiciones()}
+              disabled={guardandoCarga}
+              onClick={() => void confirmarCargaRecetas()}
             >
-              {asignandoPlantillaId != null
-                ? 'Asignando…'
-                : `Crear en ${
-                    panelAsignacion.posiciones.filter(
-                      (p) =>
-                        !p.asignada &&
-                        panelAsignacion.selectedNpIds.includes(
-                          p.nivel_posicion_id,
-                        ),
-                    ).length
-                  } posición(es)`}
+              {guardandoCarga ? 'Guardando…' : 'Guardar carga'}
             </button>
             <button
               type="button"
               className="f2-embed-bulk__btn"
-              disabled={asignandoPlantillaId != null}
-              onClick={() => setPanelAsignacion(null)}
+              disabled={guardandoCarga}
+              onClick={() => setPanelCarga(null)}
             >
               Cancelar
             </button>
@@ -731,10 +928,10 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
               <FaSearch aria-hidden />
               <input
                 type="search"
-                placeholder="Buscar operación o posición..."
+                placeholder="Buscar receta, operación o posición…"
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
-                aria-label="Buscar operación"
+                aria-label="Buscar receta u operación"
               />
             </div>
           </div>
@@ -822,6 +1019,91 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
           </div>
         </div>
       </section>
+
+      {busqueda.trim().length >= 2 && (
+        <section
+          className="f2-embed-panel"
+          aria-labelledby="f2-cargar-title"
+        >
+          <div className="f2-embed-panel__head">
+            <span className="f2-embed-panel__step">+</span>
+            <h4 id="f2-cargar-title" className="f2-embed-panel__title">
+              Cargar recetas del catálogo
+            </h4>
+            <span className="f2-embed-panel__meta">
+              {plantillasParaCargar.length} hallada
+              {plantillasParaCargar.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div className="f2-embed-panel__body">
+            {buscandoPlantillas ? (
+              <p className="f2-embed-empty">Buscando plantillas…</p>
+            ) : plantillasParaCargar.length === 0 ? (
+              <p className="f2-embed-empty">
+                No hay plantillas con «{busqueda.trim()}». Revisa Gestión de
+                Plantillas.
+              </p>
+            ) : (
+              <>
+                <p className="f2-embed-bulk__hint">
+                  Marca solo las recetas que quieres cargar
+                  {plantillasPendientesEnArea.length <
+                  plantillasParaCargar.length
+                    ? ` (${plantillasPendientesEnArea.length} aún sin ops en el área)`
+                    : ''}
+                  .
+                </p>
+                <ul className="f2-embed-plantillas-hint__list">
+                  {plantillasParaCargar.map(({ plantilla, nivel }) => {
+                    const enArea = plantillasIdsEnArea.has(plantilla.id);
+                    return (
+                      <li
+                        key={plantilla.id}
+                        className="f2-embed-plantillas-hint__row"
+                      >
+                        <label className="f2-embed-toggle">
+                          <input
+                            type="checkbox"
+                            checked={plantillaIdsMarcadas.includes(
+                              plantilla.id,
+                            )}
+                            disabled={cargandoAsignacion || guardandoCarga}
+                            onChange={() =>
+                              togglePlantillaMarcada(plantilla.id)
+                            }
+                          />
+                          <span>
+                            {nivel != null ? `N${nivel} · ` : ''}
+                            {plantilla.nombre}
+                            {enArea ? ' (ya hay ops en el área)' : ''}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="f2-embed-bulk__row">
+                  <button
+                    type="button"
+                    className="f2-embed-plantillas-hint__btn"
+                    disabled={
+                      plantillaIdsMarcadas.length === 0 ||
+                      cargandoAsignacion ||
+                      guardandoCarga ||
+                      Boolean(panelCarga)
+                    }
+                    onClick={() => void abrirPanelCarga()}
+                  >
+                    {cargandoAsignacion
+                      ? 'Cargando…'
+                      : `Continuar (${plantillaIdsMarcadas.length})`}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
 
       <section className="f2-embed-panel f2-embed-panel--accent" aria-labelledby="f2-lote-title">
         <div className="f2-embed-panel__head">
@@ -988,86 +1270,14 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
         </ul>
         {opsFiltradas.length === 0 && (
           <div className="f2-embed-empty-block">
-            <p className="f2-embed-empty">No hay operaciones con ese filtro.</p>
-            {busqueda.trim().length >= 2 && (
-              <div className="f2-embed-plantillas-hint">
-                {buscandoPlantillas ? (
-                  <p className="f2-embed-empty">Buscando en plantillas…</p>
-                ) : plantillasSinAsignar.length > 0 ? (
-                  <>
-                    <p className="f2-embed-plantillas-hint__title">
-                      Hay {plantillasSinAsignar.length} plantilla
-                      {plantillasSinAsignar.length === 1 ? '' : 's'} en el catálogo
-                      con «{busqueda.trim()}» sin operación en esta área:
-                    </p>
-                    <ul className="f2-embed-plantillas-hint__list">
-                      {plantillasSinAsignar.map(({ plantilla, nivel }) => (
-                        <li key={plantilla.id} className="f2-embed-plantillas-hint__row">
-                          <span className="f2-embed-plantillas-hint__nombre">
-                            {nivel != null ? `N${nivel} · ` : ''}
-                            {plantilla.nombre}
-                          </span>
-                          <button
-                            type="button"
-                            className="f2-embed-plantillas-hint__btn"
-                            disabled={
-                              asignandoPlantillaId != null ||
-                              cargandoAsignacion
-                            }
-                            onClick={() => void abrirPanelAsignacion(plantilla)}
-                          >
-                            {cargandoAsignacion
-                              ? 'Cargando…'
-                              : 'Elegir posiciones'}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    <p className="f2-embed-plantillas-hint__foot">
-                      Elige solo las posiciones donde debe existir la operación
-                      (no se asigna a todas por defecto).
-                    </p>
-                  </>
-                ) : (
-                  <p className="f2-embed-empty">
-                    Tampoco hay plantillas del catálogo con ese texto. Si la
-                    plantilla existe, confírmala en Gestión de Plantillas.
-                  </p>
-                )}
-              </div>
-            )}
+            <p className="f2-embed-empty">
+              No hay operaciones con ese filtro.
+              {busqueda.trim().length >= 2
+                ? ' Usa «Cargar recetas del catálogo» arriba si aparecen plantillas.'
+                : ''}
+            </p>
           </div>
         )}
-        {opsFiltradas.length > 0 &&
-          busqueda.trim().length >= 2 &&
-          plantillasSinAsignar.length > 0 && (
-            <div className="f2-embed-plantillas-hint f2-embed-plantillas-hint--aside">
-              <p className="f2-embed-plantillas-hint__title">
-                Otras plantillas con «{busqueda.trim()}» aún no asignadas a este
-                área ({plantillasSinAsignar.length}):
-              </p>
-              <ul className="f2-embed-plantillas-hint__list">
-                {plantillasSinAsignar.slice(0, 8).map(({ plantilla, nivel }) => (
-                  <li key={plantilla.id} className="f2-embed-plantillas-hint__row">
-                    <span className="f2-embed-plantillas-hint__nombre">
-                      {nivel != null ? `N${nivel} · ` : ''}
-                      {plantilla.nombre}
-                    </span>
-                    <button
-                      type="button"
-                      className="f2-embed-plantillas-hint__btn"
-                      disabled={
-                        asignandoPlantillaId != null || cargandoAsignacion
-                      }
-                      onClick={() => void abrirPanelAsignacion(plantilla)}
-                    >
-                      {cargandoAsignacion ? 'Cargando…' : 'Elegir posiciones'}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
       </section>
     </div>
   );
