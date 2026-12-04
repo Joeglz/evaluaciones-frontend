@@ -3,10 +3,30 @@
   flex-direction: column;
   gap: 0.85rem;
   min-height: 0;
+  align-content: flex-start;
+  justify-content: flex-start;
+}
+
+.f2-embed > .f2-embed-panel {
+  flex: 0 0 auto;
 }
 
 .f2-embed-intro {
   margin: 0;
+}
+
+.f2-embed-intro--row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+
+.f2-embed-intro--row .f2-embed-plantillas-hint__btn,
+.f2-embed-intro--row .f2-embed-bulk__btn {
+  flex: 0 0 auto;
+  align-self: center;
 }
 
 .f2-embed-intro__title {
@@ -80,8 +100,9 @@
   background: #fffafa;
 }
 
-.f2-embed-panel--list {
+.f2-embed > .f2-embed-panel--list {
   flex: 1 1 auto;
+  min-height: 0;
 }
 
 .f2-embed-panel__head {
@@ -175,6 +196,68 @@
   padding: 0.5rem 0.85rem 0.85rem;
 }
 
+.f2-embed-panel--confirmar {
+  flex: 0 0 auto;
+}
+
+.f2-embed-panel--confirmar .f2-embed-panel__body {
+  flex: 0 0 auto;
+}
+
+.f2-embed-confirmar-carga {
+  gap: 0.75rem;
+}
+
+.f2-embed-confirmar-carga__recetas {
+  gap: 0.35rem;
+}
+
+.f2-embed-confirmar-carga__receta {
+  display: block;
+  margin: 0;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: #0f172a;
+  list-style: none;
+  flex: none;
+  min-height: 0;
+}
+
+.f2-embed-confirmar-carga .f2-embed-plantillas-hint__row {
+  min-height: 0;
+}
+
+.f2-embed-confirmar-carga .f2-embed-toggle {
+  width: 100%;
+}
+
+.f2-embed-confirmar-carga .f2-embed-bulk__tech {
+  width: 100%;
+}
+
+.f2-embed-confirmar-carga .f2-embed-bulk__tech select {
+  width: 100%;
+  min-height: 2.75rem;
+}
+
+.f2-embed-confirmar-carga__tech {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.f2-embed-confirmar-carga__crear-tech {
+  width: 100%;
+}
+
+.f2-embed-confirmar-carga__crear-tech input {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+
 .f2-embed-plantillas-hint {
   border: 1px solid rgba(225, 32, 38, 0.25);
   border-radius: 10px;
@@ -216,9 +299,21 @@
 }
 
 .f2-embed-plantillas-hint__nombre {
-  flex: 1 1 12rem;
+  flex: 0 1 auto;
   font-size: 0.85rem;
   color: #334155;
+  line-height: 1.35;
+}
+
+.f2-embed-plantillas-hint__list--resumen {
+  gap: 0.25rem;
+}
+
+.f2-embed-plantillas-hint__list--resumen .f2-embed-plantillas-hint__nombre {
+  padding: 0.35rem 0.55rem;
+  border-radius: 6px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
 }
 
 .f2-embed-plantillas-hint__btn {
