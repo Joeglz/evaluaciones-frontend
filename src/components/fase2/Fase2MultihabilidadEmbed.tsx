@@ -884,6 +884,37 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     opsSeleccionadasFiltradas.length === 0 ||
     (necesitaTechMasiva && techMasivaId === '');
 
+  const guiaRapida = (
+    <details className="f2-embed-guide" open>
+      <summary className="f2-embed-guide__summary">Guía rápida</summary>
+      <ol className="f2-embed-guide__list">
+        <li>
+          En el área solo ves recetas <strong>ya cargadas</strong>. El buscador
+          y los chips solo filtran esa lista.
+        </li>
+        <li>
+          <strong>Etiqueta</strong> no pone la tecnología: muestra las que ya la
+          tienen. Si están en «Sin etiqueta» y filtras una tech, sale vacío.
+          Déjalo en Todas o Sin etiqueta.
+        </li>
+        <li>
+          Para poner o quitar una tech: marca las filas y en{' '}
+          <strong>Aplicar a seleccionadas</strong> elige Añadir o Quitar
+          tecnología.
+        </li>
+        <li>
+          Los chips de <strong>Posición</strong> solo salen si esa posición ya
+          tiene recetas.
+        </li>
+        <li>
+          <strong>Cargar del catálogo:</strong> busca la plantilla, márcala,
+          Continuar, elige posiciones y tech, y guarda. Así aparece en puestos
+          que todavía no la tenían.
+        </li>
+      </ol>
+    </details>
+  );
+
   return (
     <div className="f2-embed">
       {error && <p className="f2-embed-error">{error}</p>}
@@ -906,6 +937,8 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
               Cargar del catálogo
             </button>
           </header>
+
+          {guiaRapida}
 
           <section className="f2-embed-panel" aria-labelledby="f2-filtro-title">
             <div className="f2-embed-panel__head">
@@ -1245,6 +1278,39 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
               Volver al área
             </button>
           </header>
+
+          <details className="f2-embed-guide" open>
+            <summary className="f2-embed-guide__summary">
+              Cómo cargar del catálogo
+            </summary>
+            <ol className="f2-embed-guide__list">
+              <li>
+                Escribe al menos 2 letras. Aquí buscas{' '}
+                <strong>plantillas de la planta</strong>, no las recetas que ya
+                están en el área.
+              </li>
+              <li>
+                Marca las que quieras. <strong>N1–N4</strong> o{' '}
+                <strong>Todos</strong> marcan ese grupo de un jalón. Si dice
+                «ya hay ops en el área», esa plantilla ya está en alguna
+                posición.
+              </li>
+              <li>
+                Pulsa <strong>Continuar</strong>. En el paso 2 marca las
+                posiciones (nivel y puesto) donde debe crearse. «Ya asignada»
+                no se vuelve a crear.
+              </li>
+              <li>
+                La <strong>tecnología es opcional</strong>. Puedes dejar «Sin
+                etiqueta ahora» y etiquetar después en el área, elegir una
+                existente, Tronco, o crear una nueva.
+              </li>
+              <li>
+                <strong>Guardar en el área</strong> crea las operaciones. Al
+                volver, ya salen en la lista para filtrarlas y etiquetarlas.
+              </li>
+            </ol>
+          </details>
 
           <section
             className={`f2-embed-panel${panelCarga ? ' f2-embed-panel--confirmar' : ''}`}
