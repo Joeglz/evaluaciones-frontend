@@ -1452,12 +1452,13 @@
   vertical-align: middle;
 }
 
+/* Mismos colores que los chips: tecnología en rojo, tronco común en azul. */
 .f2-op-dot--tech {
-  background: var(--color-info, #1d4ed8);
+  background: var(--color-brand, #e12026);
 }
 
 .f2-op-dot--tronco {
-  background: var(--color-success, #15803d);
+  background: #1d4ed8;
 }
 
 .f2-op-dot--sin {
