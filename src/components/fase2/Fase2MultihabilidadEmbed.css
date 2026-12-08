@@ -141,8 +141,9 @@
 }
 
 .f2-embed > .f2-embed-panel--list {
-  flex: 1 1 auto;
-  min-height: 0;
+  /* Crece con el contenido; el scroll lo lleva el panel del área. */
+  flex: 0 0 auto;
+  min-height: 12rem;
 }
 
 .f2-embed-panel__head {
@@ -469,6 +470,36 @@
   color: #fff;
 }
 
+.f2-embed-nivel-chip.is-muted {
+  color: #94a3b8;
+  border-style: dashed;
+  background: #f8fafc;
+}
+
+.f2-embed-nivel-chip.is-muted.is-active {
+  color: #fff;
+  border-style: solid;
+  background: #94a3b8;
+  border-color: #94a3b8;
+}
+
+.f2-embed-confirmar-carga__pos-actions {
+  margin: 0.15rem 0 0.35rem;
+}
+
+.f2-embed-confirmar-carga__pos-list {
+  max-height: min(50vh, 22rem);
+  overflow-y: auto;
+  padding-right: 0.25rem;
+}
+
+/* Sin esto las filas se encogen dentro de la columna flex con altura
+   máxima y los textos se enciman (solo se leía el bloque N1). */
+.f2-embed-confirmar-carga__pos-list > li,
+.f2-embed-plantillas-hint__list > li {
+  flex-shrink: 0;
+}
+
 .f2-embed-count {
   margin: 0;
   font-size: 0.78rem;
@@ -484,13 +515,13 @@
 .f2-embed-op-list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0.65rem 0.85rem 0.85rem;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
-  overflow-y: auto;
-  flex: 1 1 auto;
-  min-height: 0;
+  /* Sin scroll interno: evita “cortar” en N1 cuando el padre también scrollea. */
+  overflow: visible;
+  flex: 0 0 auto;
 }
 
 .f2-embed-op-item {
@@ -957,4 +988,589 @@
   font-size: 0.75rem;
   color: #64748b;
   line-height: 1.35;
+}
+
+
+/* ==========================================================================
+   Operaciones del área: tarjetas por operación, asistente de 3 pasos
+   ========================================================================== */
+
+.f2-op-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.f2-op-error__close {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  min-width: 2rem;
+  min-height: 2rem;
+}
+
+/* Pasos */
+.f2-op-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.f2-op-steps__item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: #fff;
+  color: var(--color-text-muted, #64748b);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.f2-op-steps__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: #f1f5f9;
+  font-size: 0.8rem;
+}
+
+.f2-op-steps__item.is-current {
+  border-color: var(--color-brand, #e12026);
+  color: var(--color-brand, #e12026);
+  background: var(--color-brand-soft, #fef2f2);
+}
+
+.f2-op-steps__item.is-current .f2-op-steps__num {
+  background: var(--color-brand, #e12026);
+  color: #fff;
+}
+
+.f2-op-steps__item.is-done {
+  color: var(--color-success, #15803d);
+}
+
+.f2-op-steps__item.is-done .f2-op-steps__num {
+  background: var(--color-success-soft, #f0fdf4);
+}
+
+/* Pie de cada paso */
+.f2-op-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-top: 1px solid var(--color-border, #e5e7eb);
+  background: var(--color-surface-muted, #f8fafc);
+}
+
+.f2-op-footer > :last-child {
+  margin-left: auto;
+}
+
+.f2-op-footer__info {
+  font-size: 0.88rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+.f2-op-list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+}
+
+.f2-op-list-head--panel {
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid var(--color-border, #e5e7eb);
+}
+
+/* Paso 1: catálogo, una fila por operación */
+.f2-op-cat-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.f2-op-cat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.f2-op-cat.is-selected {
+  border-color: var(--color-brand-border, #fecaca);
+  background: var(--color-brand-soft, #fef2f2);
+}
+
+.f2-op-cat__main {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex: 1 1 16rem;
+  min-height: var(--touch-target-min, 44px);
+  cursor: pointer;
+}
+
+.f2-op-cat__main input,
+.f2-op-card__check input,
+.f2-op-check-all input,
+.f2-op-grid__check input,
+.f2-op-detail__main input {
+  width: 1.2rem;
+  height: 1.2rem;
+  accent-color: var(--color-brand, #e12026);
+  cursor: pointer;
+}
+
+.f2-op-cat__nombre {
+  font-weight: 600;
+  color: var(--color-text, #111827);
+}
+
+.f2-op-cat__niveles {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.f2-op-nivel {
+  min-width: 2.75rem;
+  min-height: 2.25rem;
+  border-radius: 8px;
+  border: 1px solid var(--color-border, #e5e7eb);
+  background: #fff;
+  color: var(--color-text-muted, #64748b);
+  font-weight: 700;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.f2-op-nivel.is-on {
+  background: var(--color-brand, #e12026);
+  border-color: var(--color-brand, #e12026);
+  color: #fff;
+}
+
+.f2-op-nivel--none {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.35;
+  cursor: default;
+}
+
+.f2-op-cat__nota {
+  flex-basis: 100%;
+  font-size: 0.78rem;
+  color: var(--color-text-muted, #64748b);
+  padding-left: 1.8rem;
+}
+
+/* Paso 2: cuadrícula puestos × niveles */
+.f2-op-grid-wrap {
+  overflow-x: auto;
+}
+
+.f2-op-grid {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  min-width: 28rem;
+}
+
+.f2-op-grid th,
+.f2-op-grid td {
+  border-bottom: 1px solid var(--color-border, #e5e7eb);
+  padding: 0.25rem;
+  text-align: center;
+}
+
+.f2-op-grid thead th {
+  font-size: 0.8rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+.f2-op-grid tbody th {
+  text-align: left;
+}
+
+.f2-op-grid__head-btn {
+  min-height: 2.5rem;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 700;
+  font-size: 0.85rem;
+  color: var(--color-text, #111827);
+  cursor: pointer;
+}
+
+.f2-op-grid__head-btn:hover:not(:disabled) {
+  border-color: var(--color-brand-border, #fecaca);
+  background: var(--color-brand-soft, #fef2f2);
+}
+
+.f2-op-grid__head-btn.is-on {
+  color: var(--color-brand, #e12026);
+}
+
+.f2-op-grid__row-btn {
+  width: 100%;
+  text-align: left;
+}
+
+.f2-op-grid__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target-min, 44px);
+  height: var(--touch-target-min, 44px);
+  cursor: pointer;
+}
+
+.f2-op-grid__cell.is-done,
+.f2-op-grid__cell.is-none {
+  font-size: 0.78rem;
+  color: #94a3b8;
+}
+
+.f2-op-grid__cell.is-done {
+  background: #f8fafc;
+}
+
+/* Paso 3 */
+.f2-op-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.f2-op-field__label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text, #111827);
+}
+
+.f2-op-field select {
+  min-height: var(--touch-target-min, 44px);
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  padding: 0 0.6rem;
+  background: #fff;
+  font-size: 0.9rem;
+}
+
+.f2-op-nueva-tech summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--color-info, #1d4ed8);
+  padding: 0.35rem 0;
+}
+
+.f2-op-resumen {
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-left: 4px solid var(--color-brand, #e12026);
+  border-radius: 10px;
+  padding: 0.75rem 0.9rem;
+  background: #fff;
+  font-size: 0.92rem;
+}
+
+.f2-op-resumen p {
+  margin: 0 0 0.4rem;
+}
+
+.f2-op-resumen__titulo {
+  font-weight: 700;
+}
+
+.f2-op-resumen__lista {
+  margin: 0 0 0.5rem;
+  padding-left: 1.2rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+.f2-op-resumen__nota {
+  font-size: 0.82rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+/* Filtros compactos en una fila */
+.f2-op-filtros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+
+.f2-op-filtros__search {
+  flex: 2 1 16rem;
+}
+
+.f2-op-field--inline {
+  flex: 1 1 9rem;
+}
+
+.f2-op-filtros__limpiar {
+  min-height: var(--touch-target-min, 44px);
+}
+
+/* Lista del área: una tarjeta por operación */
+.f2-op-check-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.f2-op-legend {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.4rem;
+  font-size: 0.76rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+.f2-op-legend .f2-op-dot {
+  margin-left: 0.4rem;
+}
+
+.f2-op-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.f2-op-card {
+  flex-shrink: 0;
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.f2-op-card.is-selected {
+  border-color: var(--color-brand, #e12026);
+  box-shadow: 0 0 0 1px var(--color-brand, #e12026) inset;
+}
+
+.f2-op-card__head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+}
+
+.f2-op-card__check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target-min, 44px);
+  height: var(--touch-target-min, 44px);
+  cursor: pointer;
+}
+
+.f2-op-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.f2-op-card__nombre {
+  font-weight: 700;
+  color: var(--color-text, #111827);
+}
+
+.f2-op-card__lock {
+  margin-left: 0.4rem;
+  color: var(--color-warning, #b45309);
+  font-size: 0.8rem;
+}
+
+.f2-op-card__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.f2-op-mini {
+  border-collapse: collapse;
+  font-size: 0.72rem;
+  color: var(--color-text-muted, #64748b);
+}
+
+.f2-op-mini th,
+.f2-op-mini td {
+  padding: 0.1rem 0.3rem;
+  text-align: center;
+  font-weight: 600;
+}
+
+.f2-op-mini tbody th {
+  max-width: 9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.f2-op-dot {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+.f2-op-dot--tech {
+  background: var(--color-info, #1d4ed8);
+}
+
+.f2-op-dot--tronco {
+  background: var(--color-success, #15803d);
+}
+
+.f2-op-dot--sin {
+  background: #cbd5e1;
+}
+
+/* Puesto/nivel donde la operación no está: una rayita, no un círculo. */
+.f2-op-dot--none {
+  width: 0.5rem;
+  height: 2px;
+  border-radius: 1px;
+  background: #e2e8f0;
+}
+
+.f2-op-card__toggle {
+  white-space: nowrap;
+}
+
+.f2-op-detail {
+  list-style: none;
+  margin: 0;
+  padding: 0 0.75rem 0.6rem 3.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.f2-op-detail__row {
+  border-top: 1px solid #f1f5f9;
+  padding-top: 0.35rem;
+}
+
+.f2-op-detail__main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.f2-op-detail__pos {
+  font-size: 0.86rem;
+  font-weight: 600;
+  min-width: 12rem;
+}
+
+.f2-op-detail__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  flex: 1 1 auto;
+}
+
+/* Barra de acciones fija abajo (sobre el menú inferior): aparece al marcar algo.
+   `bottom` se calcula en el componente según la altura del menú. */
+.f2-op-actionbar {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(60rem, calc(100vw - 2rem));
+  z-index: 50;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid var(--color-brand, #e12026);
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.12);
+}
+
+.f2-op-actionbar__count {
+  font-weight: 700;
+  color: var(--color-brand, #e12026);
+  margin-right: auto;
+}
+
+.f2-op-actionbar select {
+  flex: 1 1 10rem;
+  min-width: 0;
+  min-height: var(--touch-target-min, 44px);
+  border: 1px solid var(--color-border, #e5e7eb);
+  border-radius: 8px;
+  padding: 0 0.6rem;
+  background: #fff;
+  font-size: 0.9rem;
+}
+
+/* Espacio para que la barra fija no tape la última operación. */
+.f2-embed--con-barra {
+  padding-bottom: 6rem;
+}
+
+@media (max-width: 720px) {
+  .f2-embed--con-barra {
+    padding-bottom: 9rem;
+  }
+
+  .f2-op-card__head {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .f2-op-mini,
+  .f2-op-card__toggle {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .f2-op-detail {
+    padding-left: 0.75rem;
+  }
+
+  .f2-op-actionbar__count {
+    flex-basis: 100%;
+  }
 }

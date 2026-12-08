@@ -1629,6 +1629,8 @@ class ApiService {
   ): Promise<{
     creadas: number;
     omitidas: number;
+    /** Operación creada (o la que ya existía en ese nivel de posición). */
+    evaluacion_id?: number;
     nivel: number;
     posicion_name?: string | null;
     area_name?: string | null;

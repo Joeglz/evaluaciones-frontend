@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FaSearch, FaTimes } from 'react-icons/fa';
+import { FaLock, FaSearch, FaTimes } from 'react-icons/fa';
 import {
   apiService,
   type Evaluacion,
   type PlantillaPosicionCatalogo,
+  type Posicion,
   type Tecnologia,
 } from '../../services/api';
 import FormularioTecnologias from './Fase2FormularioTecnologias';
@@ -12,11 +13,34 @@ import {
   nivelDeOp,
   posicionDeOp,
 } from '../../utils/evaluacionEtiquetaUtils';
+import { useConfirm } from '../../hooks/useConfirm';
+import { useToast } from '../../hooks/useToast';
+import ToastContainer from '../ToastContainer';
 import './Fase2MultihabilidadEmbed.css';
+
+/**
+ * Pestaña «Operaciones» de un área.
+ *
+ * Pensada para personal de planta: se habla solo de «operación» y
+ * «tecnología». Cada operación (p. ej. «Ajuste bomba de tinta») agrupa sus
+ * copias por puesto y nivel, y se agregan nuevas en 3 pasos.
+ */
+
+type Nivel = 1 | 2 | 3 | 4;
+const NIVELES: Nivel[] = [1, 2, 3, 4];
 
 type FiltroTech = 'todos' | 'sin' | 'tronco' | number;
 
 type AccionMasiva = 'anadir-tech' | 'quitar-tech' | 'tronco' | 'quitar-etiqueta';
+
+const ACCIONES: { value: AccionMasiva; label: string }[] = [
+  { value: 'anadir-tech', label: 'Poner tecnología' },
+  { value: 'quitar-tech', label: 'Quitar tecnología' },
+  { value: 'tronco', label: 'Marcar como tronco común' },
+  { value: 'quitar-etiqueta', label: 'Dejar sin tecnología' },
+];
+
+const GUIA_KEY = 'f2-operaciones-guia-cerrada';
 
 interface Fase2MultihabilidadEmbedProps {
   areaId: number;
@@ -27,12 +51,7 @@ interface Fase2MultihabilidadEmbedProps {
   onConsumedInitial?: () => void;
 }
 
-interface PlantillaSugerida {
-  plantilla: Evaluacion;
-  nivel: number | null;
-}
-
-/** Posición unificada al cargar varias plantillas (puede haber N1 y N2). */
+/** Posición × nivel disponible al agregar operaciones. */
 interface PosicionCargaOpcion {
   key: string;
   posicion_id: number;
@@ -51,9 +70,25 @@ interface PanelCarga {
   techId: number | '' | 'tronco';
 }
 
+/** Una operación del área con todas sus copias (puesto × nivel). */
+interface GrupoOperacion {
+  key: string;
+  nombre: string;
+  ops: Evaluacion[];
+}
+
+/** Una operación del catálogo con sus plantillas por nivel. */
+interface GrupoPlantilla {
+  key: string;
+  nombre: string;
+  porNivel: Partial<Record<Nivel, Evaluacion>>;
+}
+
+const PREFIJO_NIVEL = /^Nivel\s+([1-4])\s+/i;
+
+/** Igual que `nivel_de_plantilla` del backend. */
 function nivelDePlantilla(p: Evaluacion): number | null {
-  // Preferir «Nivel N» del nombre (campo nivel a veces queda en 1 en legado).
-  const m = /^Nivel\s*([1-4])\b/i.exec(p.nombre || '');
+  const m = PREFIJO_NIVEL.exec(p.nombre || '');
   if (m) {
     return Number(m[1]);
   }
@@ -63,6 +98,20 @@ function nivelDePlantilla(p: Evaluacion): number | null {
   return null;
 }
 
+/** «Nivel 2 Ajuste bomba» → «Ajuste bomba». */
+function nombreBase(nombre: string | null | undefined): string {
+  const limpio = (nombre || '').replace(PREFIJO_NIVEL, '').trim();
+  return limpio || (nombre || '').trim();
+}
+
+function claveOperacion(nombre: string | null | undefined): string {
+  return nombreBase(nombre).toLocaleLowerCase('es');
+}
+
+function plural(n: number, uno: string, varios: string): string {
+  return `${n} ${n === 1 ? uno : varios}`;
+}
+
 const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
   areaId,
   initialPosicionId = null,
@@ -70,16 +119,24 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
   initialBusqueda = '',
   onConsumedInitial,
 }) => {
+  const { confirm, confirmDialog } = useConfirm();
+  const { toasts, removeToast, showSuccess, showInfo } = useToast();
+
   const [tecnologias, setTecnologias] = useState<Tecnologia[]>([]);
   const [ops, setOps] = useState<Evaluacion[]>([]);
+  const [posicionesArea, setPosicionesArea] = useState<Posicion[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [cargado, setCargado] = useState(false);
+
+  // Lista del área
   const [busqueda, setBusqueda] = useState('');
   const [filtroNivel, setFiltroNivel] = useState<number | 'todos'>('todos');
   const [filtroTech, setFiltroTech] = useState<FiltroTech>('todos');
   const [filtroPosicion, setFiltroPosicion] = useState<number | 'todos'>('todos');
-  const [opSeleccionadaId, setOpSeleccionadaId] = useState<number | null>(null);
+  const [gruposAbiertos, setGruposAbiertos] = useState<string[]>([]);
+  const [opSeguridadId, setOpSeguridadId] = useState<number | null>(null);
+  const [opsIdsSeleccionadas, setOpsIdsSeleccionadas] = useState<number[]>([]);
   const [techMasivaId, setTechMasivaId] = useState<number | ''>('');
   const [accionMasiva, setAccionMasiva] = useState<AccionMasiva>('anadir-tech');
   const [panelTechsAbierto, setPanelTechsAbierto] = useState(false);
@@ -87,48 +144,45 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     hecho: number;
     total: number;
   } | null>(null);
+  /** Distancia desde abajo para que la barra de acciones quede sobre el menú inferior. */
+  const [barraBottom, setBarraBottom] = useState(16);
+  const [guiaAbierta, setGuiaAbierta] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(GUIA_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  // Agregar operaciones (asistente de 3 pasos)
+  const [modoAgregar, setModoAgregar] = useState(false);
+  const [paso, setPaso] = useState<1 | 2 | 3>(1);
+  const [busquedaCatalogo, setBusquedaCatalogo] = useState('');
   const [plantillasMatch, setPlantillasMatch] = useState<Evaluacion[]>([]);
   const [buscandoPlantillas, setBuscandoPlantillas] = useState(false);
-  const [guardandoCarga, setGuardandoCarga] = useState(false);
-  const [opsIdsSeleccionadas, setOpsIdsSeleccionadas] = useState<number[]>([]);
   const [plantillaIdsMarcadas, setPlantillaIdsMarcadas] = useState<number[]>([]);
   const [panelCarga, setPanelCarga] = useState<PanelCarga | null>(null);
   const [cargandoAsignacion, setCargandoAsignacion] = useState(false);
-  const [modoCatalogo, setModoCatalogo] = useState(false);
-  const [busquedaCatalogo, setBusquedaCatalogo] = useState('');
+  const [guardandoCarga, setGuardandoCarga] = useState(false);
   const [nuevaTechNombre, setNuevaTechNombre] = useState('');
   const [creandoTech, setCreandoTech] = useState(false);
 
   const cargarArea = useCallback(async (id: number) => {
     setError(null);
-    const [techs, evaluaciones] = await Promise.all([
+    const [techs, evaluaciones, posiciones] = await Promise.all([
       apiService.getTecnologias({ area_id: id }),
       apiService.getEvaluacionesAll({ area_id: id, es_plantilla: false }),
+      apiService.getPosiciones({ area: id, is_active: true }),
     ]);
     setTecnologias(techs);
     setOps(evaluaciones);
+    setPosicionesArea(posiciones);
     setCargado(true);
+    return evaluaciones;
   }, []);
 
-  useEffect(() => {
-    setCargado(false);
-    setOpSeleccionadaId(null);
-    setPanelTechsAbierto(false);
-    setFiltroTech('todos');
-    setFiltroPosicion('todos');
-    setFiltroNivel('todos');
-    setBusqueda('');
-    setBusquedaCatalogo('');
-    setModoCatalogo(false);
-    setPlantillasMatch([]);
-    setOpsIdsSeleccionadas([]);
-    setPlantillaIdsMarcadas([]);
-    setPanelCarga(null);
-    void cargarArea(areaId);
-  }, [areaId, cargarArea]);
-
-  const cerrarModoCatalogo = useCallback(() => {
-    setModoCatalogo(false);
+  const reiniciarAgregar = useCallback(() => {
+    setPaso(1);
     setPanelCarga(null);
     setPlantillaIdsMarcadas([]);
     setBusquedaCatalogo('');
@@ -137,32 +191,20 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     setBuscandoPlantillas(false);
   }, []);
 
-  const crearTechDesdeCarga = async () => {
-    const name = nuevaTechNombre.trim();
-    if (!name || creandoTech || guardandoCarga) {
-      return;
-    }
-    setCreandoTech(true);
-    setError(null);
-    try {
-      const creada = await apiService.createTecnologia({
-        name,
-        area: areaId,
-        orden: tecnologias.length + 1,
-        complejidad: 'basica',
-        is_active: true,
-      });
-      await cargarArea(areaId);
-      setNuevaTechNombre('');
-      setPanelCarga((prev) =>
-        prev ? { ...prev, techId: creada.id } : prev,
-      );
-    } catch {
-      setError('No se pudo crear la tecnología (solo ADMIN).');
-    } finally {
-      setCreandoTech(false);
-    }
-  };
+  useEffect(() => {
+    setCargado(false);
+    setOpSeguridadId(null);
+    setGruposAbiertos([]);
+    setPanelTechsAbierto(false);
+    setFiltroTech('todos');
+    setFiltroPosicion('todos');
+    setFiltroNivel('todos');
+    setBusqueda('');
+    setOpsIdsSeleccionadas([]);
+    setModoAgregar(false);
+    reiniciarAgregar();
+    void cargarArea(areaId);
+  }, [areaId, cargarArea, reiniciarAgregar]);
 
   useEffect(() => {
     if (!cargado) {
@@ -182,7 +224,8 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       setFiltroNivel(initialNivel);
     }
     if (initialBusqueda) {
-      setModoCatalogo(true);
+      setModoAgregar(true);
+      setPaso(1);
       setBusquedaCatalogo(initialBusqueda);
     }
     onConsumedInitial?.();
@@ -194,17 +237,9 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     onConsumedInitial,
   ]);
 
+  // Búsqueda en el catálogo de la planta (paso 1).
   useEffect(() => {
-    if (!panelCarga) {
-      return;
-    }
-    const el = document.getElementById('f2-panel-confirmar-carga');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }, [panelCarga]);
-
-  // Catálogo de plantillas solo en modo carga.
-  useEffect(() => {
-    if (!modoCatalogo) {
+    if (!modoAgregar) {
       setPlantillasMatch([]);
       setBuscandoPlantillas(false);
       return;
@@ -213,7 +248,6 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     if (q.length < 2) {
       setPlantillasMatch([]);
       setBuscandoPlantillas(false);
-      setPlantillaIdsMarcadas([]);
       return;
     }
     let cancelled = false;
@@ -241,47 +275,86 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [modoCatalogo, busquedaCatalogo]);
+  }, [modoAgregar, busquedaCatalogo]);
+
+  const hayMarcadas = opsIdsSeleccionadas.length > 0;
+  useEffect(() => {
+    if (!hayMarcadas) {
+      return;
+    }
+    const medir = () => {
+      const nav = document.querySelector('nav[aria-label="Navegación principal"]');
+      const top = nav?.getBoundingClientRect().top;
+      setBarraBottom(
+        top != null && top < window.innerHeight
+          ? Math.round(window.innerHeight - top + 12)
+          : 16,
+      );
+    };
+    medir();
+    window.addEventListener('resize', medir);
+    return () => window.removeEventListener('resize', medir);
+  }, [hayMarcadas]);
 
   const techsActivas = useMemo(
     () => tecnologias.filter((t) => t.is_active),
     [tecnologias],
   );
 
-  const etiquetasOp = (op: Evaluacion): string[] => {
-    if (op.es_tronco_comun) {
-      return ['Tronco'];
-    }
-    const ids = idsDeOp(op);
-    if (ids.length === 0) {
-      return [];
-    }
-    return ids
-      .map((id) => tecnologias.find((t) => t.id === id)?.name || `#${id}`)
-      .filter(Boolean);
-  };
+  const nombreTech = useCallback(
+    (id: number) => tecnologias.find((t) => t.id === id)?.name || `#${id}`,
+    [tecnologias],
+  );
 
-  const necesitaTechMasiva =
-    accionMasiva === 'anadir-tech' || accionMasiva === 'quitar-tech';
+  const etiquetasOp = useCallback(
+    (op: Evaluacion): string[] => {
+      if (op.es_tronco_comun) {
+        return ['Tronco común'];
+      }
+      return idsDeOp(op).map(nombreTech);
+    },
+    [nombreTech],
+  );
 
-  const posicionesFiltro = useMemo(() => {
-    const map = new Map<number, string>();
+  // ---------------------------------------------------------------------
+  // Lista del área
+  // ---------------------------------------------------------------------
+
+  const posicionesConOps = useMemo(() => {
+    const ids = new Set<number>();
     ops.forEach((op) => {
-      const { id, nombre } = posicionDeOp(op);
+      const { id } = posicionDeOp(op);
       if (id != null) {
-        map.set(id, nombre);
+        ids.add(id);
       }
     });
-    return Array.from(map.entries())
-      .map(([id, nombre]) => ({ id, nombre }))
-      .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
+    return ids;
   }, [ops]);
+
+  const posicionesFiltro = useMemo(() => {
+    const map = new Map<number, { id: number; nombre: string; sinOps: boolean }>();
+    posicionesArea.forEach((p) => {
+      map.set(p.id, {
+        id: p.id,
+        nombre: p.name,
+        sinOps: !posicionesConOps.has(p.id),
+      });
+    });
+    ops.forEach((op) => {
+      const { id, nombre } = posicionDeOp(op);
+      if (id != null && !map.has(id)) {
+        map.set(id, { id, nombre, sinOps: false });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.nombre.localeCompare(b.nombre, 'es'),
+    );
+  }, [posicionesArea, posicionesConOps, ops]);
 
   const opsFiltradas = useMemo(() => {
     const q = busqueda.trim().toLowerCase();
-    const filtradas = ops.filter((op) => {
-      const nivelOp = nivelDeOp(op);
-      if (filtroNivel !== 'todos' && nivelOp !== filtroNivel) {
+    return ops.filter((op) => {
+      if (filtroNivel !== 'todos' && nivelDeOp(op) !== filtroNivel) {
         return false;
       }
       const pos = posicionDeOp(op);
@@ -305,20 +378,97 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       if (!q) {
         return true;
       }
-      const hayNombre = (op.nombre || '').toLowerCase().includes(q);
-      const hayPos = pos.nombre.toLowerCase().includes(q);
-      return hayNombre || hayPos;
-    });
-    return filtradas.sort((a, b) => {
-      const pa = posicionDeOp(a).nombre;
-      const pb = posicionDeOp(b).nombre;
-      const byPos = pa.localeCompare(pb, 'es');
-      if (byPos !== 0) {
-        return byPos;
-      }
-      return (a.nombre || '').localeCompare(b.nombre || '', 'es');
+      return (
+        (op.nombre || '').toLowerCase().includes(q) ||
+        pos.nombre.toLowerCase().includes(q)
+      );
     });
   }, [ops, busqueda, filtroNivel, filtroTech, filtroPosicion]);
+
+  const grupos: GrupoOperacion[] = useMemo(() => {
+    const map = new Map<string, GrupoOperacion>();
+    opsFiltradas.forEach((op) => {
+      const key = claveOperacion(op.nombre);
+      const g = map.get(key) ?? { key, nombre: nombreBase(op.nombre), ops: [] };
+      g.ops.push(op);
+      map.set(key, g);
+    });
+    return Array.from(map.values()).sort((a, b) =>
+      a.nombre.localeCompare(b.nombre, 'es'),
+    );
+  }, [opsFiltradas]);
+
+  const totalOperacionesArea = useMemo(
+    () => new Set(ops.map((op) => claveOperacion(op.nombre))).size,
+    [ops],
+  );
+
+  const hayFiltros =
+    busqueda.trim() !== '' ||
+    filtroNivel !== 'todos' ||
+    filtroPosicion !== 'todos' ||
+    filtroTech !== 'todos';
+
+  const limpiarFiltros = () => {
+    setBusqueda('');
+    setFiltroNivel('todos');
+    setFiltroPosicion('todos');
+    setFiltroTech('todos');
+  };
+
+  const opsSeleccionadasVisibles = useMemo(
+    () => opsFiltradas.filter((op) => opsIdsSeleccionadas.includes(op.id)),
+    [opsFiltradas, opsIdsSeleccionadas],
+  );
+
+  const gruposSeleccionados = useMemo(
+    () =>
+      grupos.filter((g) => g.ops.some((op) => opsIdsSeleccionadas.includes(op.id)))
+        .length,
+    [grupos, opsIdsSeleccionadas],
+  );
+
+  const todasVisiblesMarcadas =
+    opsFiltradas.length > 0 &&
+    opsFiltradas.every((op) => opsIdsSeleccionadas.includes(op.id));
+
+  const toggleGrupo = (g: GrupoOperacion) => {
+    const ids = g.ops.map((op) => op.id);
+    const completo = ids.every((id) => opsIdsSeleccionadas.includes(id));
+    setOpsIdsSeleccionadas((prev) =>
+      completo
+        ? prev.filter((id) => !ids.includes(id))
+        : Array.from(new Set([...prev, ...ids])),
+    );
+  };
+
+  const toggleTodasVisibles = () => {
+    const ids = opsFiltradas.map((op) => op.id);
+    setOpsIdsSeleccionadas((prev) =>
+      todasVisiblesMarcadas
+        ? prev.filter((id) => !ids.includes(id))
+        : Array.from(new Set([...prev, ...ids])),
+    );
+  };
+
+  const toggleGrupoAbierto = (key: string) => {
+    setGruposAbiertos((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key],
+    );
+  };
+
+  const toggleGuia = (abierta: boolean) => {
+    setGuiaAbierta(abierta);
+    try {
+      window.localStorage.setItem(GUIA_KEY, abierta ? '0' : '1');
+    } catch {
+      // sin almacenamiento local: no pasa nada
+    }
+  };
+
+  // ---------------------------------------------------------------------
+  // Agregar operaciones
+  // ---------------------------------------------------------------------
 
   const plantillasIdsEnArea = useMemo(() => {
     const ids = new Set<number>();
@@ -330,135 +480,77 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     return ids;
   }, [ops]);
 
-  /** Plantillas del catálogo que coinciden con la búsqueda (para marcar y cargar). */
-  const plantillasParaCargar: PlantillaSugerida[] = useMemo(() => {
+  const gruposCatalogo: GrupoPlantilla[] = useMemo(() => {
     const q = busquedaCatalogo.trim().toLowerCase();
     if (q.length < 2) {
       return [];
     }
-    return plantillasMatch
-      .filter((p) => {
-        if (!p.es_plantilla) {
-          return false;
+    const map = new Map<string, GrupoPlantilla>();
+    plantillasMatch
+      .filter((p) => p.es_plantilla && (p.nombre || '').toLowerCase().includes(q))
+      .forEach((p) => {
+        const nivel = nivelDePlantilla(p);
+        if (nivel == null) {
+          return;
         }
-        return (p.nombre || '').toLowerCase().includes(q);
-      })
-      .map((plantilla) => ({
-        plantilla,
-        nivel: nivelDePlantilla(plantilla),
-      }))
-      .sort((a, b) =>
-        (a.plantilla.nombre || '').localeCompare(b.plantilla.nombre || '', 'es'),
-      );
+        const key = claveOperacion(p.nombre);
+        const g = map.get(key) ?? { key, nombre: nombreBase(p.nombre), porNivel: {} };
+        g.porNivel[nivel as Nivel] = p;
+        map.set(key, g);
+      });
+    return Array.from(map.values()).sort((a, b) =>
+      a.nombre.localeCompare(b.nombre, 'es'),
+    );
   }, [busquedaCatalogo, plantillasMatch]);
 
-  const plantillasPendientesEnArea = useMemo(
-    () =>
-      plantillasParaCargar.filter(
-        (p) => !plantillasIdsEnArea.has(p.plantilla.id),
-      ),
-    [plantillasParaCargar, plantillasIdsEnArea],
+  const idsDeGrupoCatalogo = (g: GrupoPlantilla): number[] =>
+    NIVELES.map((n) => g.porNivel[n]?.id).filter(
+      (id): id is number => id != null,
+    );
+
+  const todasIdsCatalogo = useMemo(
+    () => gruposCatalogo.flatMap((g) => idsDeGrupoCatalogo(g)),
+    [gruposCatalogo],
   );
 
-  const idsPlantillasPorNivel = useMemo(() => {
-    const map: Record<1 | 2 | 3 | 4, number[]> = {
-      1: [],
-      2: [],
-      3: [],
-      4: [],
-    };
-    plantillasParaCargar.forEach((p) => {
-      if (p.nivel === 1 || p.nivel === 2 || p.nivel === 3 || p.nivel === 4) {
-        map[p.nivel].push(p.plantilla.id);
-      }
-    });
-    return map;
-  }, [plantillasParaCargar]);
-
-  const nivelCatalogoCompleto = (n: 1 | 2 | 3 | 4): boolean => {
-    const ids = idsPlantillasPorNivel[n];
-    return (
-      ids.length > 0 && ids.every((id) => plantillaIdsMarcadas.includes(id))
-    );
-  };
-
-  const todasCatalogoMarcadas =
-    plantillasParaCargar.length > 0 &&
-    plantillasParaCargar.every((p) =>
-      plantillaIdsMarcadas.includes(p.plantilla.id),
-    );
-
-  const opsSeleccionadasFiltradas = useMemo(
-    () => opsFiltradas.filter((op) => opsIdsSeleccionadas.includes(op.id)),
-    [opsFiltradas, opsIdsSeleccionadas],
+  const gruposCatalogoMarcados = gruposCatalogo.filter((g) =>
+    idsDeGrupoCatalogo(g).some((id) => plantillaIdsMarcadas.includes(id)),
   );
 
-  const todasFiltradasSeleccionadas =
-    opsFiltradas.length > 0 &&
-    opsFiltradas.every((op) => opsIdsSeleccionadas.includes(op.id));
-
-  const toggleOpSeleccionada = (opId: number) => {
-    setOpsIdsSeleccionadas((prev) =>
-      prev.includes(opId) ? prev.filter((id) => id !== opId) : [...prev, opId],
+  const toggleGrupoCatalogo = (g: GrupoPlantilla) => {
+    const ids = idsDeGrupoCatalogo(g);
+    const alguna = ids.some((id) => plantillaIdsMarcadas.includes(id));
+    setPlantillaIdsMarcadas((prev) =>
+      alguna
+        ? prev.filter((id) => !ids.includes(id))
+        : Array.from(new Set([...prev, ...ids])),
     );
   };
 
-  const seleccionarTodasFiltradas = () => {
-    setOpsIdsSeleccionadas((prev) => {
-      const set = new Set(prev);
-      opsFiltradas.forEach((op) => set.add(op.id));
-      return Array.from(set);
-    });
-  };
-
-  const limpiarSeleccionFiltradas = () => {
-    const idsFiltradas = new Set(opsFiltradas.map((op) => op.id));
-    setOpsIdsSeleccionadas((prev) => prev.filter((id) => !idsFiltradas.has(id)));
-  };
-
-  const togglePlantillaMarcada = (id: number) => {
+  const togglePlantilla = (id: number) => {
     setPlantillaIdsMarcadas((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
   };
 
-  const toggleMarcarNivelCatalogo = (n: 'todos' | 1 | 2 | 3 | 4) => {
-    if (n === 'todos') {
-      if (todasCatalogoMarcadas) {
-        setPlantillaIdsMarcadas([]);
-      } else {
-        setPlantillaIdsMarcadas(
-          plantillasParaCargar.map((p) => p.plantilla.id),
-        );
-      }
-      return;
-    }
-    const idsNivel = idsPlantillasPorNivel[n];
-    if (idsNivel.length === 0) {
-      return;
-    }
-    const completo = idsNivel.every((id) => plantillaIdsMarcadas.includes(id));
-    if (completo) {
-      const quitar = new Set(idsNivel);
-      setPlantillaIdsMarcadas((prev) => prev.filter((id) => !quitar.has(id)));
-    } else {
-      setPlantillaIdsMarcadas((prev) =>
-        Array.from(new Set([...prev, ...idsNivel])),
-      );
-    }
+  const todasCatalogoMarcadas =
+    todasIdsCatalogo.length > 0 &&
+    todasIdsCatalogo.every((id) => plantillaIdsMarcadas.includes(id));
+
+  const toggleTodasCatalogo = () => {
+    setPlantillaIdsMarcadas(todasCatalogoMarcadas ? [] : [...todasIdsCatalogo]);
   };
 
-  const abrirPanelCarga = async (plantillas?: Evaluacion[]) => {
+  const irAPuestos = async () => {
     if (guardandoCarga || cargandoAsignacion) {
       return;
     }
-    const lista =
-      plantillas ??
-      plantillasParaCargar
-        .filter((p) => plantillaIdsMarcadas.includes(p.plantilla.id))
-        .map((p) => p.plantilla);
+    const porId = new Map(plantillasMatch.map((p) => [p.id, p]));
+    const lista = plantillaIdsMarcadas
+      .map((id) => porId.get(id))
+      .filter((p): p is Evaluacion => p != null);
     if (lista.length === 0) {
-      setError('Marca al menos una receta (plantilla) del catálogo.');
+      setError('Marca al menos una operación.');
       return;
     }
     setError(null);
@@ -493,37 +585,155 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
           map.set(key, actual);
         }
       }
-      const posiciones = Array.from(map.values()).sort((a, b) => {
-        const byNivel = a.nivel - b.nivel;
-        if (byNivel !== 0) return byNivel;
-        return a.posicion_name.localeCompare(b.posicion_name, 'es');
-      });
+      const posiciones = Array.from(map.values());
       if (posiciones.length === 0) {
         setError(
-          'No hay posiciones activas del nivel de esas plantillas. Activa el nivel en la pestaña Posiciones.',
+          'Este área no tiene puestos activos en esos niveles. Actívalos en la pestaña Posiciones.',
         );
-        setPanelCarga(null);
         return;
       }
-      const selectedKeys = posiciones
-        .filter((p) =>
-          Object.values(p.porPlantilla).some((x) => !x.asignada),
-        )
+      const prevSel = panelCarga?.selectedKeys;
+      const disponibles = posiciones
+        .filter((p) => Object.values(p.porPlantilla).some((x) => !x.asignada))
         .map((p) => p.key);
       setPanelCarga({
         plantillas: lista,
         posiciones,
-        selectedKeys,
-        techId: '',
+        selectedKeys: prevSel
+          ? disponibles.filter((k) => prevSel.includes(k))
+          : disponibles,
+        techId: panelCarga?.techId ?? '',
       });
+      setPaso(2);
     } catch {
-      setError('No se pudieron cargar las posiciones para esas recetas.');
+      setError('No se pudieron cargar los puestos de esas operaciones.');
     } finally {
       setCargandoAsignacion(false);
     }
   };
 
-  const confirmarCargaRecetas = async () => {
+  /** Puestos (filas) y niveles (columnas) de la cuadrícula del paso 2. */
+  const cuadricula = useMemo(() => {
+    if (!panelCarga) {
+      return null;
+    }
+    const puestos = new Map<number, string>();
+    const niveles = new Set<number>();
+    const celdas = new Map<string, PosicionCargaOpcion>();
+    panelCarga.posiciones.forEach((p) => {
+      puestos.set(p.posicion_id, p.posicion_name);
+      niveles.add(p.nivel);
+      celdas.set(p.key, p);
+    });
+    return {
+      puestos: Array.from(puestos.entries())
+        .map(([id, nombre]) => ({ id, nombre }))
+        .sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')),
+      niveles: Array.from(niveles).sort((a, b) => a - b),
+      celdas,
+    };
+  }, [panelCarga]);
+
+  const celdaDisponible = (p: PosicionCargaOpcion | undefined): boolean =>
+    p != null && Object.values(p.porPlantilla).some((x) => !x.asignada);
+
+  const keysDisponibles = useMemo(
+    () =>
+      panelCarga
+        ? panelCarga.posiciones.filter(celdaDisponible).map((p) => p.key)
+        : [],
+    [panelCarga],
+  );
+
+  const toggleKeys = (keys: string[]) => {
+    if (!panelCarga || keys.length === 0) {
+      return;
+    }
+    const completo = keys.every((k) => panelCarga.selectedKeys.includes(k));
+    setPanelCarga((prev) => {
+      if (!prev) {
+        return prev;
+      }
+      return {
+        ...prev,
+        selectedKeys: completo
+          ? prev.selectedKeys.filter((k) => !keys.includes(k))
+          : Array.from(new Set([...prev.selectedKeys, ...keys])),
+      };
+    });
+  };
+
+  const keysDePuesto = (posicionId: number) =>
+    keysDisponibles.filter((k) => k.startsWith(`${posicionId}-`));
+
+  const keysDeNivel = (nivel: number) =>
+    keysDisponibles.filter((k) => k.endsWith(`-${nivel}`));
+
+  /** Cuántas operaciones nuevas se crearían con la selección actual. */
+  const resumenCarga = useMemo(() => {
+    if (!panelCarga) {
+      return { crear: 0, puestos: 0, operaciones: 0, yaExisten: 0 };
+    }
+    let crear = 0;
+    let yaExisten = 0;
+    const puestos = new Set<number>();
+    const operaciones = new Set<string>();
+    panelCarga.posiciones
+      .filter((p) => panelCarga.selectedKeys.includes(p.key))
+      .forEach((pos) => {
+        panelCarga.plantillas.forEach((pl) => {
+          const link = pos.porPlantilla[pl.id];
+          if (!link) {
+            return;
+          }
+          if (link.asignada) {
+            yaExisten += 1;
+            return;
+          }
+          crear += 1;
+          puestos.add(pos.posicion_id);
+          operaciones.add(claveOperacion(pl.nombre));
+        });
+      });
+    return {
+      crear,
+      yaExisten,
+      puestos: puestos.size,
+      operaciones: operaciones.size,
+    };
+  }, [panelCarga]);
+
+  const crearTechDesdeCarga = async () => {
+    const name = nuevaTechNombre.trim();
+    if (!name || creandoTech || guardandoCarga) {
+      return;
+    }
+    setCreandoTech(true);
+    setError(null);
+    try {
+      const creada = await apiService.createTecnologia({
+        name,
+        area: areaId,
+        orden: tecnologias.length + 1,
+        complejidad: 'basica',
+        is_active: true,
+      });
+      await cargarArea(areaId);
+      setNuevaTechNombre('');
+      setPanelCarga((prev) => (prev ? { ...prev, techId: creada.id } : prev));
+    } catch {
+      setError('No se pudo crear la tecnología (solo un administrador puede).');
+    } finally {
+      setCreandoTech(false);
+    }
+  };
+
+  const cancelarAgregar = () => {
+    reiniciarAgregar();
+    setModoAgregar(false);
+  };
+
+  const confirmarCarga = async () => {
     if (!panelCarga || guardandoCarga) {
       return;
     }
@@ -531,7 +741,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
       panelCarga.selectedKeys.includes(p.key),
     );
     if (elegidas.length === 0) {
-      setError('Elige al menos una posición.');
+      setError('Marca al menos un puesto.');
       return;
     }
     setGuardandoCarga(true);
@@ -539,7 +749,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     let creadas = 0;
     let omitidas = 0;
     let fallos = 0;
-    const nombresCreados = new Set<string>();
+    const idsCreados = new Set<number>();
     try {
       for (const pl of panelCarga.plantillas) {
         for (const pos of elegidas) {
@@ -557,54 +767,28 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
               link.nivel_posicion_id,
             );
             creadas += res.creadas;
-            if (res.creadas > 0) {
-              nombresCreados.add((pl.nombre || '').toLowerCase());
+            omitidas += res.omitidas;
+            if (res.creadas > 0 && res.evaluacion_id != null) {
+              idsCreados.add(res.evaluacion_id);
             }
           } catch {
             fallos += 1;
           }
         }
       }
-      await cargarArea(areaId);
-      // Recargar ops frescas para etiquetar
-      const opsFrescas = await apiService.getEvaluacionesAll({
-        area_id: areaId,
-        es_plantilla: false,
-      });
-      setOps(opsFrescas);
-      const nuevas = opsFrescas.filter((op) =>
-        nombresCreados.has((op.nombre || '').toLowerCase()),
-      );
-      if (panelCarga.techId === 'tronco' && nuevas.length > 0) {
+
+      const opsFrescas = await cargarArea(areaId);
+      // Solo las operaciones recién creadas: nunca tocar las que ya existían.
+      const nuevas = opsFrescas.filter((op) => idsCreados.has(op.id));
+      const techId = panelCarga.techId;
+      if (techId !== '' && nuevas.length > 0) {
         for (const op of nuevas) {
           try {
-            const updated = await apiService.patchEvaluacion(op.id, {
-              es_tronco_comun: true,
-              tecnologia_ids: [],
-              es_prerrequisito_seguridad: Boolean(op.es_prerrequisito_seguridad),
-              tronco_prioritario: Boolean(op.tronco_prioritario),
-              nivel_seguridad: op.nivel_seguridad ?? null,
-            });
-            setOps((prev) =>
-              prev.map((e) => (e.id === op.id ? { ...e, ...updated } : e)),
-            );
-          } catch {
-            fallos += 1;
-          }
-        }
-      } else if (typeof panelCarga.techId === 'number' && nuevas.length > 0) {
-        const techId = panelCarga.techId;
-        for (const op of nuevas) {
-          try {
-            const actuales = idsDeOp(op);
-            const next = Array.from(new Set([...actuales, techId]));
-            const updated = await apiService.patchEvaluacion(op.id, {
-              es_tronco_comun: false,
-              tecnologia_ids: next,
-              es_prerrequisito_seguridad: false,
-              tronco_prioritario: false,
-              nivel_seguridad: null,
-            });
+            const patch =
+              techId === 'tronco'
+                ? patchMarcarTronco(op, true)
+                : patchToggleTech(op, techId, true);
+            const updated = await apiService.patchEvaluacion(op.id, patch);
             setOps((prev) =>
               prev.map((e) => (e.id === op.id ? { ...e, ...updated } : e)),
             );
@@ -613,23 +797,40 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
           }
         }
       }
-      setOpsIdsSeleccionadas(nuevas.map((o) => o.id));
-      setPanelCarga(null);
-      setPlantillaIdsMarcadas([]);
-      setBusquedaCatalogo('');
-      setModoCatalogo(false);
-      setPlantillasMatch([]);
+
+      const nombrePrimera = nombreBase(panelCarga.plantillas[0]?.nombre);
+      reiniciarAgregar();
+      setModoAgregar(false);
+      setFiltroPosicion('todos');
+      setFiltroNivel('todos');
+      setFiltroTech('todos');
+      if (gruposCatalogoMarcados.length <= 1 && nombrePrimera) {
+        setBusqueda(nombrePrimera);
+        setGruposAbiertos([claveOperacion(nombrePrimera)]);
+      }
+      setOpsIdsSeleccionadas([]);
+
       if (fallos > 0) {
         setError(
-          `Carga parcial: ${creadas} creadas, ${omitidas} ya existían, ${fallos} con error.`,
+          `Se agregaron ${creadas}, pero ${fallos} tuvieron error. Revisa la lista e inténtalo otra vez.`,
         );
-      } else if (creadas === 0 && omitidas > 0) {
-        setError('Esas recetas ya estaban en las posiciones elegidas.');
+      } else if (creadas === 0) {
+        showInfo('Esas operaciones ya estaban en los puestos elegidos.');
+      } else {
+        showSuccess(
+          `Listo: se agregaron ${creadas} al área (una por puesto y nivel)${
+            omitidas > 0 ? `; ${omitidas} ya existían` : ''
+          }.`,
+        );
       }
     } finally {
       setGuardandoCarga(false);
     }
   };
+
+  // ---------------------------------------------------------------------
+  // Tecnología y seguridad
+  // ---------------------------------------------------------------------
 
   const patchMarcarTronco = (
     op: Evaluacion,
@@ -686,58 +887,69 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
         prev.map((e) => (e.id === op.id ? { ...e, ...updated } : e)),
       );
     } catch {
-      setError('No se pudo guardar la etiqueta.');
+      setError('No se pudo guardar el cambio.');
     } finally {
       setSavingId(null);
     }
   };
 
-  const aplicarMasivo = async (accion: AccionMasiva) => {
-    const destino = opsSeleccionadasFiltradas;
-    if (destino.length === 0 || bulkProgreso) {
-      setError(
-        'Selecciona una o más operaciones en la lista (paso 3) antes de aplicar.',
-      );
-      return;
-    }
-    if (
-      (accion === 'anadir-tech' || accion === 'quitar-tech') &&
-      techMasivaId === ''
-    ) {
-      setError('Elige una tecnología para la acción masiva.');
-      return;
-    }
+  const necesitaTechMasiva =
+    accionMasiva === 'anadir-tech' || accionMasiva === 'quitar-tech';
 
-    const techNombre =
-      techMasivaId === ''
-        ? ''
-        : techsActivas.find((t) => t.id === techMasivaId)?.name ||
-          `tech #${techMasivaId}`;
-    const n = destino.length;
-    const mensajes: Record<AccionMasiva, string> = {
-      'anadir-tech': `¿Añadir «${techNombre}» a las ${n} operaciones seleccionadas? (se quita Tronco si estaba)`,
-      'quitar-tech': `¿Quitar «${techNombre}» de las ${n} operaciones seleccionadas?`,
-      tronco: `¿Marcar Tronco en las ${n} operaciones seleccionadas? (se quitan tecnologías)`,
-      'quitar-etiqueta': `¿Quitar etiqueta (tronco/techs) de las ${n} operaciones seleccionadas?`,
+  const aplicarMasivo = async () => {
+    const destino = opsSeleccionadasVisibles;
+    if (destino.length === 0 || bulkProgreso) {
+      return;
+    }
+    if (necesitaTechMasiva && techMasivaId === '') {
+      setError('Elige qué tecnología.');
+      return;
+    }
+    const techNombre = techMasivaId === '' ? '' : nombreTech(techMasivaId);
+    const cuantas = `${plural(gruposSeleccionados, 'operación', 'operaciones')} (${plural(
+      destino.length,
+      'puesto/nivel',
+      'puestos/niveles',
+    )})`;
+    const mensajes: Record<AccionMasiva, { title: string; message: string }> = {
+      'anadir-tech': {
+        title: `Poner «${techNombre}»`,
+        message: `Se pondrá la tecnología «${techNombre}» en ${cuantas}. Si alguna era tronco común, deja de serlo.`,
+      },
+      'quitar-tech': {
+        title: `Quitar «${techNombre}»`,
+        message: `Se quitará la tecnología «${techNombre}» de ${cuantas}.`,
+      },
+      tronco: {
+        title: 'Marcar como tronco común',
+        message: `${cuantas} quedarán como tronco común (aplican a todas las tecnologías). Se les quitan las tecnologías que tengan.`,
+      },
+      'quitar-etiqueta': {
+        title: 'Dejar sin tecnología',
+        message: `Se quitará la tecnología y el tronco común de ${cuantas}.`,
+      },
     };
-    if (!window.confirm(mensajes[accion])) {
+    const ok = await confirm({
+      ...mensajes[accionMasiva],
+      confirmLabel: 'Sí, aplicar',
+      danger: accionMasiva === 'quitar-tech' || accionMasiva === 'quitar-etiqueta',
+    });
+    if (!ok) {
       return;
     }
 
     setError(null);
+    const n = destino.length;
     setBulkProgreso({ hecho: 0, total: n });
     let fallos = 0;
-    const CONCURRENCY = 4;
     let indice = 0;
     let hechos = 0;
-
     const worker = async () => {
       while (indice < destino.length) {
-        const i = indice;
+        const op = destino[indice];
         indice += 1;
-        const op = destino[i];
         let patch: Parameters<typeof apiService.patchEvaluacion>[1];
-        switch (accion) {
+        switch (accionMasiva) {
           case 'anadir-tech':
             patch = patchToggleTech(op, techMasivaId as number, true);
             break;
@@ -751,7 +963,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
             patch = patchQuitarEtiqueta();
             break;
           default: {
-            const _exhaustive: never = accion;
+            const _exhaustive: never = accionMasiva;
             throw new Error(`Acción no soportada: ${_exhaustive}`);
           }
         }
@@ -767,15 +979,15 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
         setBulkProgreso({ hecho: hechos, total: n });
       }
     };
-
-    await Promise.all(
-      Array.from({ length: Math.min(CONCURRENCY, n) }, () => worker()),
-    );
+    await Promise.all(Array.from({ length: Math.min(4, n) }, () => worker()));
     setBulkProgreso(null);
     if (fallos > 0) {
       setError(
-        `Acción masiva terminó con ${fallos} error${fallos === 1 ? '' : 'es'} de ${n}.`,
+        `Terminó con ${plural(fallos, 'error', 'errores')} de ${n}. Revisa la lista e inténtalo otra vez.`,
       );
+    } else {
+      setOpsIdsSeleccionadas([]);
+      showSuccess(`Listo: cambios guardados en ${cuantas}.`);
     }
   };
 
@@ -799,33 +1011,34 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
     });
   };
 
-  const renderCandados = (op: Evaluacion) => {
+  const renderSeguridad = (op: Evaluacion) => {
     const ids = idsDeOp(op);
     const tieneTechs = !op.es_tronco_comun && ids.length > 0;
     const esCandadoTech = Boolean(
       op.es_prerrequisito_seguridad && !op.es_tronco_comun,
     );
     const guardando = savingId === op.id;
-
     return (
       <div className="f2-embed-detail">
         <div className="f2-embed-detail__head">
-          <div>
-            <h4 className="f2-embed-detail__title">Candados seguridad</h4>
-            <span className="f2-embed-detail__nivel">{op.nombre}</span>
-          </div>
+          <h4 className="f2-embed-detail__title">
+            Requisito de seguridad
+          </h4>
           <button
             type="button"
             className="f2-embed-detail__close"
-            onClick={() => setOpSeleccionadaId(null)}
-            aria-label="Cerrar candados"
+            onClick={() => setOpSeguridadId(null)}
+            aria-label="Cerrar seguridad"
           >
             <FaTimes />
           </button>
         </div>
+        <p className="f2-embed-detail__hint">
+          Marca si esta operación debe aprobarse antes de avanzar de nivel.
+        </p>
         {guardando && (
           <p className="f2-embed-detail__saving" aria-live="polite">
-            Guardando...
+            Guardando…
           </p>
         )}
         <div className="f2-embed-detail__candados">
@@ -838,7 +1051,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
                   checked={esCandadoTech && op.nivel_seguridad === 1}
                   onChange={(e) => marcarCandadoTech(op, 1, e.target.checked)}
                 />
-                <span>Seguridad N1 (línea)</span>
+                <span>Obligatoria para Nivel 1 de la línea</span>
               </label>
               <label className="f2-embed-toggle">
                 <input
@@ -847,7 +1060,7 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
                   checked={esCandadoTech && op.nivel_seguridad === 2}
                   onChange={(e) => marcarCandadoTech(op, 2, e.target.checked)}
                 />
-                <span>Seguridad N2 (línea)</span>
+                <span>Obligatoria para Nivel 2 de la línea</span>
               </label>
             </>
           ) : (
@@ -860,748 +1073,923 @@ const Fase2MultihabilidadEmbed: React.FC<Fase2MultihabilidadEmbedProps> = ({
                 )}
                 onChange={(e) => marcarCandadoN1(op, e.target.checked)}
               />
-              <span>Seguridad N1 (tronco)</span>
+              <span>Obligatoria para Nivel 1 (tronco común)</span>
             </label>
           )}
         </div>
-        <p className="f2-embed-detail__hint">
-          La tech se asigna en el paso 2 (lote). Aquí solo candados de seguridad.
-        </p>
       </div>
     );
   };
 
+  /** Resumen de tecnología de una operación con todas sus copias. */
+  const resumenTechGrupo = (g: GrupoOperacion) => {
+    const cuenta = new Map<string, number>();
+    let sin = 0;
+    g.ops.forEach((op) => {
+      const labels = etiquetasOp(op);
+      if (labels.length === 0) {
+        sin += 1;
+      }
+      labels.forEach((l) => cuenta.set(l, (cuenta.get(l) ?? 0) + 1));
+    });
+    const total = g.ops.length;
+    const chips = Array.from(cuenta.entries()).map(([label, n]) => ({
+      label: n === total ? label : `${label} (${n} de ${total})`,
+      tipo: label === 'Tronco común' ? 'tronco' : 'tech',
+    }));
+    if (sin > 0) {
+      chips.push({
+        label: sin === total ? 'Sin tecnología' : `Sin tecnología (${sin} de ${total})`,
+        tipo: 'sin',
+      });
+    }
+    return chips;
+  };
+
+  const estadoCelda = (op: Evaluacion): 'tronco' | 'tech' | 'sin' => {
+    if (op.es_tronco_comun) return 'tronco';
+    return idsDeOp(op).length > 0 ? 'tech' : 'sin';
+  };
+
+  // ---------------------------------------------------------------------
+  // Render
+  // ---------------------------------------------------------------------
+
+  const extras = (
+    <>
+      {confirmDialog}
+      <ToastContainer toasts={toasts} onRemoveToast={removeToast} />
+    </>
+  );
+
   if (!cargado) {
     return (
       <div className="f2-embed">
-        <p className="f2-embed-loading">Cargando catálogo multihabilidad...</p>
+        <p className="f2-embed-loading">Cargando operaciones…</p>
       </div>
     );
   }
 
-  const bulkDisabled =
-    Boolean(bulkProgreso) ||
-    opsSeleccionadasFiltradas.length === 0 ||
-    (necesitaTechMasiva && techMasivaId === '');
-
-  const guiaRapida = (
-    <details className="f2-embed-guide" open>
-      <summary className="f2-embed-guide__summary">Guía rápida</summary>
-      <ol className="f2-embed-guide__list">
-        <li>
-          En el área solo ves recetas <strong>ya cargadas</strong>. El buscador
-          y los chips solo filtran esa lista.
-        </li>
-        <li>
-          <strong>Etiqueta</strong> no pone la tecnología: muestra las que ya la
-          tienen. Si están en «Sin etiqueta» y filtras una tech, sale vacío.
-          Déjalo en Todas o Sin etiqueta.
-        </li>
-        <li>
-          Para poner o quitar una tech: marca las filas y en{' '}
-          <strong>Aplicar a seleccionadas</strong> elige Añadir o Quitar
-          tecnología.
-        </li>
-        <li>
-          Los chips de <strong>Posición</strong> solo salen si esa posición ya
-          tiene recetas.
-        </li>
-        <li>
-          <strong>Cargar del catálogo:</strong> busca la plantilla, márcala,
-          Continuar, elige posiciones y tech, y guarda. Así aparece en puestos
-          que todavía no la tenían.
-        </li>
-      </ol>
-    </details>
+  const errorBanner = error && (
+    <div className="f2-embed-error f2-op-error" role="alert">
+      <span>{error}</span>
+      <button
+        type="button"
+        className="f2-op-error__close"
+        onClick={() => setError(null)}
+        aria-label="Cerrar mensaje"
+      >
+        <FaTimes />
+      </button>
+    </div>
   );
 
-  return (
-    <div className="f2-embed">
-      {error && <p className="f2-embed-error">{error}</p>}
+  if (modoAgregar) {
+    return (
+      <div className="f2-embed">
+        {extras}
+        {errorBanner}
+        <header className="f2-embed-intro f2-embed-intro--row">
+          <div>
+            <h3 className="f2-embed-intro__title">Agregar operaciones al área</h3>
+            <p className="f2-embed-intro__text">
+              Elige la operación, a qué puestos y niveles va, y su tecnología.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="f2-embed-bulk__btn"
+            disabled={guardandoCarga}
+            onClick={cancelarAgregar}
+          >
+            Cancelar
+          </button>
+        </header>
 
-      {!modoCatalogo ? (
-        <>
-          <header className="f2-embed-intro f2-embed-intro--row">
-            <div>
-              <h3 className="f2-embed-intro__title">Recetas del área</h3>
-              <p className="f2-embed-intro__text">
-                Filtra, marca filas y aplica tech o candados. Para traer
-                plantillas nuevas usa «Cargar del catálogo».
-              </p>
-            </div>
-            <button
-              type="button"
-              className="f2-embed-plantillas-hint__btn"
-              onClick={() => setModoCatalogo(true)}
+        <ol className="f2-op-steps" aria-label="Pasos">
+          {(
+            [
+              [1, '¿Qué operación?'],
+              [2, '¿A qué puestos?'],
+              [3, 'Tecnología y confirmar'],
+            ] as const
+          ).map(([n, label]) => (
+            <li
+              key={n}
+              className={`f2-op-steps__item${paso === n ? ' is-current' : ''}${
+                paso > n ? ' is-done' : ''
+              }`}
+              aria-current={paso === n ? 'step' : undefined}
             >
-              Cargar del catálogo
-            </button>
-          </header>
+              <span className="f2-op-steps__num">{paso > n ? '✓' : n}</span>
+              <span>{label}</span>
+            </li>
+          ))}
+        </ol>
 
-          {guiaRapida}
-
-          <section className="f2-embed-panel" aria-labelledby="f2-filtro-title">
-            <div className="f2-embed-panel__head">
-              <h4 id="f2-filtro-title" className="f2-embed-panel__title">
-                Filtrar
-              </h4>
-              <span className="f2-embed-panel__meta">
-                {opsFiltradas.length} de {ops.length}
-              </span>
-            </div>
+        {paso === 1 && (
+          <section className="f2-embed-panel">
             <div className="f2-embed-panel__body">
               <div className="f2-embed-toolbar">
                 <div className="f2-embed-search">
                   <FaSearch aria-hidden />
                   <input
                     type="search"
-                    placeholder="Buscar en el área…"
-                    value={busqueda}
-                    onChange={(e) => setBusqueda(e.target.value)}
-                    aria-label="Buscar en operaciones del área"
+                    placeholder="Escribe el nombre de la operación (ej. bobst)"
+                    value={busquedaCatalogo}
+                    onChange={(e) => setBusquedaCatalogo(e.target.value)}
+                    aria-label="Buscar operación en el catálogo de la planta"
+                    autoFocus
                   />
                 </div>
               </div>
-              <div className="f2-embed-filter-group">
-                <span className="f2-embed-filter-group__label">Nivel</span>
-                <div
-                  className="f2-embed-nivel-filters"
-                  role="tablist"
-                  aria-label="Filtrar por nivel"
-                >
-                  {(['todos', 1, 2, 3, 4] as const).map((n) => (
-                    <button
-                      key={String(n)}
-                      type="button"
-                      role="tab"
-                      aria-selected={filtroNivel === n}
-                      className={`f2-embed-nivel-chip${filtroNivel === n ? ' is-active' : ''}`}
-                      onClick={() => setFiltroNivel(n)}
-                    >
-                      {n === 'todos' ? 'Todos' : `N${n}`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="f2-embed-filter-group">
-                <span className="f2-embed-filter-group__label">Posición</span>
-                <div
-                  className="f2-embed-nivel-filters f2-embed-tech-filters"
-                  role="tablist"
-                  aria-label="Filtrar por posición"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={filtroPosicion === 'todos'}
-                    className={`f2-embed-nivel-chip${filtroPosicion === 'todos' ? ' is-active' : ''}`}
-                    onClick={() => setFiltroPosicion('todos')}
-                  >
-                    Todas
-                  </button>
-                  {posicionesFiltro.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={filtroPosicion === p.id}
-                      className={`f2-embed-nivel-chip${filtroPosicion === p.id ? ' is-active' : ''}`}
-                      onClick={() => setFiltroPosicion(p.id)}
-                    >
-                      {p.nombre}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="f2-embed-filter-group">
-                <span className="f2-embed-filter-group__label">Etiqueta</span>
-                <div
-                  className="f2-embed-nivel-filters f2-embed-tech-filters"
-                  role="tablist"
-                  aria-label="Filtrar por tecnología"
-                >
-                  {(
-                    [
-                      { key: 'todos' as const, label: 'Todas' },
-                      { key: 'sin' as const, label: 'Sin etiqueta' },
-                      { key: 'tronco' as const, label: 'Tronco' },
-                      ...techsActivas.map((t) => ({
-                        key: t.id as FiltroTech,
-                        label: t.name,
-                      })),
-                    ] as { key: FiltroTech; label: string }[]
-                  ).map((item) => (
-                    <button
-                      key={String(item.key)}
-                      type="button"
-                      role="tab"
-                      aria-selected={filtroTech === item.key}
-                      className={`f2-embed-nivel-chip${filtroTech === item.key ? ' is-active' : ''}`}
-                      onClick={() => setFiltroTech(item.key)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section
-            className="f2-embed-panel f2-embed-panel--accent"
-            aria-labelledby="f2-lote-title"
-          >
-            <div className="f2-embed-panel__head">
-              <h4 id="f2-lote-title" className="f2-embed-panel__title">
-                Aplicar a seleccionadas
-              </h4>
-              <span className="f2-embed-panel__meta">
-                {opsSeleccionadasFiltradas.length} sel. / {opsFiltradas.length}{' '}
-                filtradas
-              </span>
-            </div>
-            <div className="f2-embed-panel__body f2-embed-bulk">
-              <p className="f2-embed-bulk__hint">
-                Marca en la lista solo las operaciones que quieres cambiar.
-              </p>
-              <div className="f2-embed-bulk__row">
-                <button
-                  type="button"
-                  className="f2-embed-bulk__btn"
-                  disabled={opsFiltradas.length === 0 || Boolean(bulkProgreso)}
-                  onClick={() =>
-                    todasFiltradasSeleccionadas
-                      ? limpiarSeleccionFiltradas()
-                      : seleccionarTodasFiltradas()
-                  }
-                >
-                  {todasFiltradasSeleccionadas
-                    ? 'Quitar selección'
-                    : 'Seleccionar filtradas'}
-                </button>
-                <label className="f2-embed-bulk__tech">
-                  <span className="f2-embed-bulk__label">Qué hacer</span>
-                  <select
-                    value={accionMasiva}
-                    disabled={Boolean(bulkProgreso)}
-                    onChange={(e) =>
-                      setAccionMasiva(e.target.value as AccionMasiva)
-                    }
-                    aria-label="Acción masiva"
-                  >
-                    <option value="anadir-tech">Añadir tecnología</option>
-                    <option value="quitar-tech">Quitar tecnología</option>
-                    <option value="tronco">Marcar Tronco</option>
-                    <option value="quitar-etiqueta">Quitar etiqueta</option>
-                  </select>
-                </label>
-                {necesitaTechMasiva && (
-                  <label className="f2-embed-bulk__tech">
-                    <span className="f2-embed-bulk__label">Tecnología</span>
-                    <select
-                      value={techMasivaId === '' ? '' : String(techMasivaId)}
-                      disabled={
-                        Boolean(bulkProgreso) || techsActivas.length === 0
-                      }
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setTechMasivaId(v === '' ? '' : Number(v));
-                      }}
-                      aria-label="Tecnología para acción masiva"
-                    >
-                      <option value="">Elegir…</option>
-                      {techsActivas.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <button
-                  type="button"
-                  className="f2-embed-bulk__btn f2-embed-bulk__btn--primary f2-embed-bulk__apply"
-                  disabled={bulkDisabled}
-                  onClick={() => void aplicarMasivo(accionMasiva)}
-                >
-                  {bulkProgreso
-                    ? `${bulkProgreso.hecho}/${bulkProgreso.total}…`
-                    : `Aplicar a ${opsSeleccionadasFiltradas.length}`}
-                </button>
-              </div>
-              {bulkProgreso && (
-                <p className="f2-embed-bulk__progress" aria-live="polite">
-                  Aplicando lote…
-                </p>
-              )}
-            </div>
-          </section>
-
-          <section
-            className="f2-embed-panel f2-embed-panel--list"
-            aria-labelledby="f2-lista-title"
-          >
-            <div className="f2-embed-panel__head">
-              <h4 id="f2-lista-title" className="f2-embed-panel__title">
-                Operaciones en el área
-              </h4>
-              <span className="f2-embed-panel__meta">Una fila por posición</span>
-            </div>
-            <ul className="f2-embed-op-list">
-              {opsFiltradas.map((op) => {
-                const candadosAbiertos = opSeleccionadaId === op.id;
-                const nivelOp = nivelDeOp(op);
-                const pos = posicionDeOp(op);
-                const guardando = savingId === op.id || Boolean(bulkProgreso);
-                const tieneCandado = Boolean(op.es_prerrequisito_seguridad);
-                const labels = etiquetasOp(op);
-                const marcada = opsIdsSeleccionadas.includes(op.id);
-
-                return (
-                  <li key={op.id} className="f2-embed-op-item">
-                    <div
-                      className={`f2-embed-op-card${candadosAbiertos ? ' is-active' : ''}${marcada ? ' is-selected' : ''}`}
-                    >
-                      <div className="f2-embed-op-card__main">
-                        <label className="f2-embed-op-row__check">
-                          <input
-                            type="checkbox"
-                            checked={marcada}
-                            disabled={Boolean(bulkProgreso)}
-                            onChange={() => toggleOpSeleccionada(op.id)}
-                            aria-label={`Seleccionar ${op.nombre}`}
-                          />
-                        </label>
-                        <span className="f2-embed-op-row__nivel">
-                          {nivelOp != null ? `N${nivelOp}` : 'N?'}
-                        </span>
-                        <div className="f2-embed-op-card__body">
-                          <span className="f2-embed-op-row__nombre">
-                            {op.nombre}
-                          </span>
-                          <span className="f2-embed-op-row__posicion">
-                            {pos.nombre}
-                          </span>
-                          <div
-                            className="f2-embed-op-row__chips"
-                            aria-label="Tecnología asignada"
-                          >
-                            {labels.length === 0 ? (
-                              <span className="f2-embed-chip f2-embed-chip--muted">
-                                Sin etiqueta
-                              </span>
-                            ) : (
-                              labels.map((label) => (
-                                <span
-                                  key={label}
-                                  className={`f2-embed-chip${label === 'Tronco' ? ' f2-embed-chip--tronco' : ' f2-embed-chip--tech'}`}
-                                >
-                                  {label}
-                                </span>
-                              ))
-                            )}
-                            {guardando && (
-                              <span className="f2-embed-inline-saving">
-                                Guardando…
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div className="f2-embed-op-card__actions">
-                          <button
-                            type="button"
-                            className={`f2-embed-op-candado-btn${tieneCandado ? ' has-candado' : ''}${candadosAbiertos ? ' is-open' : ''}`}
-                            onClick={() =>
-                              setOpSeleccionadaId(
-                                candadosAbiertos ? null : op.id,
-                              )
-                            }
-                            aria-expanded={candadosAbiertos}
-                          >
-                            Candados
-                          </button>
-                        </div>
-                      </div>
-                      {candadosAbiertos && renderCandados(op)}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-            {opsFiltradas.length === 0 && (
-              <div className="f2-embed-empty-block">
+              {busquedaCatalogo.trim().length < 2 ? (
                 <p className="f2-embed-empty">
-                  No hay operaciones con ese filtro. Usa «Cargar del catálogo»
-                  para traer plantillas.
+                  Escribe al menos 2 letras para buscar.
                 </p>
-              </div>
-            )}
-          </section>
-
-          <details
-            className="f2-embed-advanced"
-            open={panelTechsAbierto}
-            onToggle={(e) =>
-              setPanelTechsAbierto((e.target as HTMLDetailsElement).open)
-            }
-          >
-            <summary className="f2-embed-advanced__summary">
-              Tecnologías del área ({tecnologias.length}) — opcional
-            </summary>
-            <div className="f2-embed-advanced__body">
-              <FormularioTecnologias
-                areaId={areaId}
-                tecnologias={tecnologias}
-                onRefresh={() => cargarArea(areaId)}
-                onError={setError}
-              />
-            </div>
-          </details>
-        </>
-      ) : (
-        <>
-          <header className="f2-embed-intro f2-embed-intro--row">
-            <div>
-              <h3 className="f2-embed-intro__title">Cargar del catálogo</h3>
-              <p className="f2-embed-intro__text">
-                {panelCarga
-                  ? 'Paso 2 de 2: elige posiciones y tech, luego guarda en el área.'
-                  : 'Paso 1 de 2: busca y marca plantillas, luego Continuar.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              className="f2-embed-bulk__btn"
-              disabled={guardandoCarga}
-              onClick={cerrarModoCatalogo}
-            >
-              Volver al área
-            </button>
-          </header>
-
-          <details className="f2-embed-guide" open>
-            <summary className="f2-embed-guide__summary">
-              Cómo cargar del catálogo
-            </summary>
-            <ol className="f2-embed-guide__list">
-              <li>
-                Escribe al menos 2 letras. Aquí buscas{' '}
-                <strong>plantillas de la planta</strong>, no las recetas que ya
-                están en el área.
-              </li>
-              <li>
-                Marca las que quieras. <strong>N1–N4</strong> o{' '}
-                <strong>Todos</strong> marcan ese grupo de un jalón. Si dice
-                «ya hay ops en el área», esa plantilla ya está en alguna
-                posición.
-              </li>
-              <li>
-                Pulsa <strong>Continuar</strong>. En el paso 2 marca las
-                posiciones (nivel y puesto) donde debe crearse. «Ya asignada»
-                no se vuelve a crear.
-              </li>
-              <li>
-                La <strong>tecnología es opcional</strong>. Puedes dejar «Sin
-                etiqueta ahora» y etiquetar después en el área, elegir una
-                existente, Tronco, o crear una nueva.
-              </li>
-              <li>
-                <strong>Guardar en el área</strong> crea las operaciones. Al
-                volver, ya salen en la lista para filtrarlas y etiquetarlas.
-              </li>
-            </ol>
-          </details>
-
-          <section
-            className={`f2-embed-panel${panelCarga ? ' f2-embed-panel--confirmar' : ''}`}
-            aria-labelledby="f2-cargar-title"
-          >
-            <div className="f2-embed-panel__head">
-              <h4 id="f2-cargar-title" className="f2-embed-panel__title">
-                {panelCarga ? 'Confirmar en el área' : 'Elegir del catálogo'}
-              </h4>
-              <span className="f2-embed-panel__meta">
-                {panelCarga
-                  ? `${panelCarga.plantillas.length} elegida${panelCarga.plantillas.length === 1 ? '' : 's'}`
-                  : busquedaCatalogo.trim().length >= 2
-                    ? `${plantillaIdsMarcadas.length} marcadas / ${plantillasParaCargar.length}`
-                    : 'Escribe 2+ letras'}
-              </span>
-            </div>
-            <div className="f2-embed-panel__body">
-              {panelCarga ? (
-                <div
-                  id="f2-panel-confirmar-carga"
-                  className="f2-embed-plantillas-hint f2-embed-confirmar-carga"
-                  aria-label="Confirmar carga de recetas"
-                >
-                  <p className="f2-embed-plantillas-hint__title">Recetas</p>
-                  <ul className="f2-embed-plantillas-hint__list f2-embed-confirmar-carga__recetas">
-                    {panelCarga.plantillas.map((pl) => (
-                      <li
-                        key={pl.id}
-                        className="f2-embed-confirmar-carga__receta"
-                      >
-                        {pl.nombre}
-                      </li>
-                    ))}
-                  </ul>
-                  <p className="f2-embed-plantillas-hint__title">Posiciones</p>
-                  <ul className="f2-embed-plantillas-hint__list">
-                    {panelCarga.posiciones.map((pos) => {
-                      const todasAsignadas = Object.values(
-                        pos.porPlantilla,
-                      ).every((x) => x.asignada);
+              ) : buscandoPlantillas ? (
+                <p className="f2-embed-empty">Buscando…</p>
+              ) : gruposCatalogo.length === 0 ? (
+                <p className="f2-embed-empty">
+                  No se encontró «{busquedaCatalogo.trim()}». Revisa cómo está
+                  escrito o pide que la den de alta en Gestión de Plantillas.
+                </p>
+              ) : (
+                <>
+                  <div className="f2-op-list-head">
+                    <span className="f2-embed-panel__meta">
+                      {plural(gruposCatalogo.length, 'operación encontrada', 'operaciones encontradas')}
+                    </span>
+                    <button
+                      type="button"
+                      className="f2-embed-bulk__btn"
+                      onClick={toggleTodasCatalogo}
+                    >
+                      {todasCatalogoMarcadas ? 'Desmarcar todas' : 'Marcar todas'}
+                    </button>
+                  </div>
+                  <ul className="f2-op-cat-list">
+                    {gruposCatalogo.map((g) => {
+                      const ids = idsDeGrupoCatalogo(g);
+                      const marcadas = ids.filter((id) =>
+                        plantillaIdsMarcadas.includes(id),
+                      );
+                      const enArea = ids.filter((id) => plantillasIdsEnArea.has(id));
                       return (
                         <li
-                          key={pos.key}
-                          className="f2-embed-plantillas-hint__row"
+                          key={g.key}
+                          className={`f2-op-cat${marcadas.length > 0 ? ' is-selected' : ''}`}
                         >
-                          <label className="f2-embed-toggle">
+                          <label className="f2-op-cat__main">
                             <input
                               type="checkbox"
-                              disabled={todasAsignadas || guardandoCarga}
-                              checked={
-                                todasAsignadas ||
-                                panelCarga.selectedKeys.includes(pos.key)
-                              }
-                              onChange={(e) => {
-                                if (todasAsignadas) return;
-                                setPanelCarga((prev) => {
-                                  if (!prev) return prev;
-                                  const next = e.target.checked
-                                    ? [...prev.selectedKeys, pos.key]
-                                    : prev.selectedKeys.filter(
-                                        (k) => k !== pos.key,
-                                      );
-                                  return { ...prev, selectedKeys: next };
-                                });
-                              }}
+                              checked={marcadas.length > 0}
+                              onChange={() => toggleGrupoCatalogo(g)}
                             />
-                            <span>
-                              N{pos.nivel} · {pos.posicion_name}
-                              {todasAsignadas ? ' (ya asignada)' : ''}
-                            </span>
+                            <span className="f2-op-cat__nombre">{g.nombre}</span>
                           </label>
+                          <div
+                            className="f2-op-cat__niveles"
+                            role="group"
+                            aria-label={`Niveles de ${g.nombre}`}
+                          >
+                            {NIVELES.map((n) => {
+                              const pl = g.porNivel[n];
+                              if (!pl) {
+                                return (
+                                  <span
+                                    key={n}
+                                    className="f2-op-nivel f2-op-nivel--none"
+                                    title="No existe en el catálogo"
+                                  >
+                                    N{n}
+                                  </span>
+                                );
+                              }
+                              const on = plantillaIdsMarcadas.includes(pl.id);
+                              return (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  aria-pressed={on}
+                                  title={`Nivel ${n}`}
+                                  className={`f2-op-nivel${on ? ' is-on' : ''}`}
+                                  onClick={() => togglePlantilla(pl.id)}
+                                >
+                                  N{n}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          {enArea.length > 0 && (
+                            <span className="f2-op-cat__nota">
+                              Ya está en el área en algunos puestos
+                            </span>
+                          )}
                         </li>
                       );
                     })}
                   </ul>
-                  <div className="f2-embed-confirmar-carga__tech">
-                    <label className="f2-embed-bulk__tech">
-                      <span className="f2-embed-bulk__label">
-                        Tecnología (opcional)
-                      </span>
-                      <select
-                        value={
-                          panelCarga.techId === ''
-                            ? ''
-                            : String(panelCarga.techId)
-                        }
-                        disabled={guardandoCarga || creandoTech}
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          setPanelCarga((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  techId:
-                                    v === ''
-                                      ? ''
-                                      : v === 'tronco'
-                                        ? 'tronco'
-                                        : Number(v),
-                                }
-                              : prev,
-                          );
-                        }}
-                        aria-label="Tecnología al cargar"
-                      >
-                        <option value="">Sin etiqueta ahora</option>
-                        <option value="tronco">Tronco</option>
-                        {techsActivas.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="f2-embed-tech-form f2-embed-confirmar-carga__crear-tech">
-                      <input
-                        type="text"
-                        placeholder="Nueva tecnología…"
-                        value={nuevaTechNombre}
-                        disabled={guardandoCarga || creandoTech}
-                        onChange={(e) => setNuevaTechNombre(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void crearTechDesdeCarga();
-                          }
-                        }}
-                        aria-label="Nombre de nueva tecnología"
-                      />
-                      <button
-                        type="button"
-                        className="f2-embed-tech-form__crear"
-                        disabled={
-                          guardandoCarga ||
-                          creandoTech ||
-                          !nuevaTechNombre.trim()
-                        }
-                        onClick={() => void crearTechDesdeCarga()}
-                      >
-                        {creandoTech ? 'Creando…' : 'Crear'}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="f2-embed-bulk__row">
-                    <button
-                      type="button"
-                      className="f2-embed-plantillas-hint__btn"
-                      disabled={guardandoCarga}
-                      onClick={() => void confirmarCargaRecetas()}
-                    >
-                      {guardandoCarga ? 'Guardando…' : 'Guardar en el área'}
-                    </button>
-                    <button
-                      type="button"
-                      className="f2-embed-bulk__btn"
-                      disabled={guardandoCarga}
-                      onClick={() => setPanelCarga(null)}
-                    >
-                      Volver al catálogo
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="f2-embed-toolbar">
-                    <div className="f2-embed-search">
-                      <FaSearch aria-hidden />
-                      <input
-                        type="search"
-                        placeholder="Buscar plantilla (ej. bobst)…"
-                        value={busquedaCatalogo}
-                        onChange={(e) => setBusquedaCatalogo(e.target.value)}
-                        aria-label="Buscar plantillas del catálogo"
-                        autoFocus
-                      />
-                    </div>
-                  </div>
-                  {busquedaCatalogo.trim().length < 2 ? (
-                    <p className="f2-embed-empty">
-                      Escribe al menos 2 letras para buscar en el catálogo de la
-                      planta.
-                    </p>
-                  ) : buscandoPlantillas ? (
-                    <p className="f2-embed-empty">Buscando plantillas…</p>
-                  ) : plantillasParaCargar.length === 0 ? (
-                    <p className="f2-embed-empty">
-                      No hay plantillas con «{busquedaCatalogo.trim()}». Revisa
-                      Gestión de Plantillas.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="f2-embed-filter-group">
-                        <span className="f2-embed-filter-group__label">
-                          Marcar por nivel
-                        </span>
-                        <div
-                          className="f2-embed-nivel-filters"
-                          role="group"
-                          aria-label="Marcar o desmarcar plantillas por nivel"
-                        >
-                          {(['todos', 1, 2, 3, 4] as const).map((n) => {
-                            const activo =
-                              n === 'todos'
-                                ? todasCatalogoMarcadas
-                                : nivelCatalogoCompleto(n);
-                            const sinItems =
-                              n !== 'todos' &&
-                              idsPlantillasPorNivel[n].length === 0;
-                            return (
-                              <button
-                                key={String(n)}
-                                type="button"
-                                aria-pressed={activo}
-                                disabled={
-                                  sinItems ||
-                                  cargandoAsignacion ||
-                                  guardandoCarga ||
-                                  plantillasParaCargar.length === 0
-                                }
-                                className={`f2-embed-nivel-chip${activo ? ' is-active' : ''}`}
-                                onClick={() => toggleMarcarNivelCatalogo(n)}
-                              >
-                                {n === 'todos'
-                                  ? 'Todos'
-                                  : `N${n} (${idsPlantillasPorNivel[n].length})`}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                      <p className="f2-embed-bulk__hint">
-                        Toca N1–N4 o Todos para marcar/desmarcar ese grupo.
-                        {plantillasPendientesEnArea.length > 0
-                          ? ` ${plantillasPendientesEnArea.length} aún sin ops en el área.`
-                          : ''}
-                      </p>
-                      <ul className="f2-embed-plantillas-hint__list">
-                        {plantillasParaCargar.map(({ plantilla, nivel }) => {
-                          const enArea = plantillasIdsEnArea.has(plantilla.id);
-                          return (
-                            <li
-                              key={plantilla.id}
-                              className="f2-embed-plantillas-hint__row"
-                            >
-                              <label className="f2-embed-toggle">
-                                <input
-                                  type="checkbox"
-                                  checked={plantillaIdsMarcadas.includes(
-                                    plantilla.id,
-                                  )}
-                                  disabled={
-                                    cargandoAsignacion || guardandoCarga
-                                  }
-                                  onChange={() =>
-                                    togglePlantillaMarcada(plantilla.id)
-                                  }
-                                />
-                                <span>
-                                  {nivel != null ? `N${nivel} · ` : ''}
-                                  {plantilla.nombre}
-                                  {enArea ? ' (ya hay ops en el área)' : ''}
-                                </span>
-                              </label>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                      <div className="f2-embed-bulk__row">
-                        <button
-                          type="button"
-                          className="f2-embed-plantillas-hint__btn"
-                          disabled={
-                            plantillaIdsMarcadas.length === 0 ||
-                            cargandoAsignacion ||
-                            guardandoCarga
-                          }
-                          onClick={() => void abrirPanelCarga()}
-                        >
-                          {cargandoAsignacion
-                            ? 'Cargando…'
-                            : `Continuar (${plantillaIdsMarcadas.length})`}
-                        </button>
-                      </div>
-                    </>
-                  )}
                 </>
               )}
             </div>
+            <div className="f2-op-footer">
+              <span className="f2-op-footer__info">
+                {gruposCatalogoMarcados.length > 0
+                  ? `${plural(gruposCatalogoMarcados.length, 'operación marcada', 'operaciones marcadas')}`
+                  : 'Marca una o más operaciones'}
+              </span>
+              <button
+                type="button"
+                className="f2-embed-plantillas-hint__btn"
+                disabled={plantillaIdsMarcadas.length === 0 || cargandoAsignacion}
+                onClick={() => void irAPuestos()}
+              >
+                {cargandoAsignacion ? 'Cargando…' : 'Siguiente: elegir puestos →'}
+              </button>
+            </div>
           </section>
-        </>
+        )}
+
+        {paso === 2 && panelCarga && cuadricula && (
+          <section className="f2-embed-panel">
+            <div className="f2-embed-panel__body">
+              <p className="f2-embed-intro__text">
+                Ya vienen marcados todos los puestos y niveles. Desmarca los que
+                no apliquen. Toca el nombre de un puesto o de un nivel para
+                marcar o desmarcar toda la fila o columna.
+              </p>
+              <div className="f2-op-list-head">
+                <span className="f2-embed-panel__meta">
+                  {panelCarga.selectedKeys.length} de {keysDisponibles.length} marcadas
+                </span>
+                <button
+                  type="button"
+                  className="f2-embed-bulk__btn"
+                  disabled={keysDisponibles.length === 0}
+                  onClick={() => toggleKeys(keysDisponibles)}
+                >
+                  {keysDisponibles.length > 0 &&
+                  keysDisponibles.every((k) => panelCarga.selectedKeys.includes(k))
+                    ? 'Desmarcar todo'
+                    : 'Marcar todo'}
+                </button>
+              </div>
+              <div className="f2-op-grid-wrap">
+                <table className="f2-op-grid">
+                  <thead>
+                    <tr>
+                      <th scope="col">Puesto</th>
+                      {cuadricula.niveles.map((n) => {
+                        const keys = keysDeNivel(n);
+                        const completo =
+                          keys.length > 0 &&
+                          keys.every((k) => panelCarga.selectedKeys.includes(k));
+                        return (
+                          <th key={n} scope="col">
+                            <button
+                              type="button"
+                              className={`f2-op-grid__head-btn${completo ? ' is-on' : ''}`}
+                              disabled={keys.length === 0}
+                              onClick={() => toggleKeys(keys)}
+                              aria-label={`Marcar o desmarcar Nivel ${n} en todos los puestos`}
+                            >
+                              Nivel {n}
+                            </button>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cuadricula.puestos.map((p) => {
+                      const keys = keysDePuesto(p.id);
+                      const completo =
+                        keys.length > 0 &&
+                        keys.every((k) => panelCarga.selectedKeys.includes(k));
+                      return (
+                        <tr key={p.id}>
+                          <th scope="row">
+                            <button
+                              type="button"
+                              className={`f2-op-grid__head-btn f2-op-grid__row-btn${completo ? ' is-on' : ''}`}
+                              disabled={keys.length === 0}
+                              onClick={() => toggleKeys(keys)}
+                              aria-label={`Marcar o desmarcar todos los niveles de ${p.nombre}`}
+                            >
+                              {p.nombre}
+                            </button>
+                          </th>
+                          {cuadricula.niveles.map((n) => {
+                            const celda = cuadricula.celdas.get(`${p.id}-${n}`);
+                            if (!celda) {
+                              return (
+                                <td key={n} className="f2-op-grid__cell is-none">
+                                  —
+                                </td>
+                              );
+                            }
+                            if (!celdaDisponible(celda)) {
+                              return (
+                                <td key={n} className="f2-op-grid__cell is-done">
+                                  Ya está
+                                </td>
+                              );
+                            }
+                            const on = panelCarga.selectedKeys.includes(celda.key);
+                            return (
+                              <td key={n} className="f2-op-grid__cell">
+                                <label className="f2-op-grid__check">
+                                  <input
+                                    type="checkbox"
+                                    checked={on}
+                                    onChange={() => toggleKeys([celda.key])}
+                                    aria-label={`${p.nombre}, Nivel ${n}`}
+                                  />
+                                </label>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="f2-op-footer">
+              <button
+                type="button"
+                className="f2-embed-bulk__btn"
+                onClick={() => setPaso(1)}
+              >
+                ← Atrás
+              </button>
+              <button
+                type="button"
+                className="f2-embed-plantillas-hint__btn"
+                disabled={resumenCarga.crear === 0}
+                onClick={() => setPaso(3)}
+              >
+                Siguiente: tecnología →
+              </button>
+            </div>
+          </section>
+        )}
+
+        {paso === 3 && panelCarga && (
+          <section className="f2-embed-panel">
+            <div className="f2-embed-panel__body">
+              <label className="f2-op-field">
+                <span className="f2-op-field__label">
+                  ¿Qué tecnología llevan? (puedes dejarlo para después)
+                </span>
+                <select
+                  value={panelCarga.techId === '' ? '' : String(panelCarga.techId)}
+                  disabled={guardandoCarga || creandoTech}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPanelCarga((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            techId:
+                              v === '' ? '' : v === 'tronco' ? 'tronco' : Number(v),
+                          }
+                        : prev,
+                    );
+                  }}
+                >
+                  <option value="">Sin tecnología por ahora</option>
+                  <option value="tronco">Tronco común (todas las tecnologías)</option>
+                  {techsActivas.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <details className="f2-op-nueva-tech">
+                <summary>¿No está la tecnología? Créala aquí</summary>
+                <div className="f2-embed-tech-form">
+                  <input
+                    type="text"
+                    placeholder="Nombre de la tecnología"
+                    value={nuevaTechNombre}
+                    disabled={guardandoCarga || creandoTech}
+                    onChange={(e) => setNuevaTechNombre(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void crearTechDesdeCarga();
+                      }
+                    }}
+                    aria-label="Nombre de nueva tecnología"
+                  />
+                  <button
+                    type="button"
+                    className="f2-embed-tech-form__crear"
+                    disabled={guardandoCarga || creandoTech || !nuevaTechNombre.trim()}
+                    onClick={() => void crearTechDesdeCarga()}
+                  >
+                    {creandoTech ? 'Creando…' : 'Crear'}
+                  </button>
+                </div>
+              </details>
+
+              <div className="f2-op-resumen" aria-live="polite">
+                <p className="f2-op-resumen__titulo">Resumen</p>
+                <p>
+                  Se va{resumenCarga.operaciones === 1 ? '' : 'n'} a agregar{' '}
+                  <strong>{plural(resumenCarga.operaciones, 'operación', 'operaciones')}</strong>{' '}
+                  en <strong>{plural(resumenCarga.puestos, 'puesto', 'puestos')}</strong>{' '}
+                  ({resumenCarga.crear} en total, una por cada puesto y nivel).
+                </p>
+                <ul className="f2-op-resumen__lista">
+                  {Array.from(
+                    new Set(panelCarga.plantillas.map((pl) => nombreBase(pl.nombre))),
+                  ).map((nombre) => (
+                    <li key={nombre}>{nombre}</li>
+                  ))}
+                </ul>
+                <p>
+                  Tecnología:{' '}
+                  <strong>
+                    {panelCarga.techId === ''
+                      ? 'ninguna por ahora'
+                      : panelCarga.techId === 'tronco'
+                        ? 'tronco común'
+                        : nombreTech(panelCarga.techId)}
+                  </strong>
+                </p>
+                {resumenCarga.yaExisten > 0 && (
+                  <p className="f2-op-resumen__nota">
+                    {plural(resumenCarga.yaExisten, 'ya existía', 'ya existían')} y no
+                    se {resumenCarga.yaExisten === 1 ? 'toca' : 'tocan'}.
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="f2-op-footer">
+              <button
+                type="button"
+                className="f2-embed-bulk__btn"
+                disabled={guardandoCarga}
+                onClick={() => setPaso(2)}
+              >
+                ← Atrás
+              </button>
+              <button
+                type="button"
+                className="f2-embed-plantillas-hint__btn"
+                disabled={guardandoCarga || resumenCarga.crear === 0}
+                onClick={() => void confirmarCarga()}
+              >
+                {guardandoCarga ? 'Agregando…' : 'Agregar al área'}
+              </button>
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`f2-embed${
+        opsSeleccionadasVisibles.length > 0 ? ' f2-embed--con-barra' : ''
+      }`}
+    >
+      {extras}
+      {errorBanner}
+      <header className="f2-embed-intro f2-embed-intro--row">
+        <div>
+          <h3 className="f2-embed-intro__title">Operaciones del área</h3>
+          <p className="f2-embed-intro__text">
+            {plural(totalOperacionesArea, 'operación', 'operaciones')} en este área.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="f2-embed-plantillas-hint__btn"
+          onClick={() => {
+            reiniciarAgregar();
+            setModoAgregar(true);
+          }}
+        >
+          + Agregar operaciones
+        </button>
+      </header>
+
+      <details
+        className="f2-embed-guide"
+        open={guiaAbierta}
+        onToggle={(e) => toggleGuia((e.target as HTMLDetailsElement).open)}
+      >
+        <summary className="f2-embed-guide__summary">¿Cómo se usa?</summary>
+        <ol className="f2-embed-guide__list">
+          <li>
+            <strong>Agrega operaciones</strong> con el botón rojo: eliges la
+            operación, los puestos y niveles, y su tecnología.
+          </li>
+          <li>
+            <strong>Ponles tecnología:</strong> marca las operaciones en la
+            lista y elige qué hacer en la barra de abajo.
+          </li>
+          <li>
+            Cada operación muestra en qué <strong>puestos y niveles</strong>{' '}
+            está. Toca «Ver puestos» para el detalle y la seguridad.
+          </li>
+        </ol>
+      </details>
+
+      <section className="f2-op-filtros" aria-label="Buscar y filtrar">
+        <div className="f2-embed-search f2-op-filtros__search">
+          <FaSearch aria-hidden />
+          <input
+            type="search"
+            placeholder="Buscar operación…"
+            value={busqueda}
+            onChange={(e) => setBusqueda(e.target.value)}
+            aria-label="Buscar operación en el área"
+          />
+        </div>
+        <label className="f2-op-field f2-op-field--inline">
+          <span className="f2-op-field__label">Puesto</span>
+          <select
+            value={String(filtroPosicion)}
+            onChange={(e) =>
+              setFiltroPosicion(
+                e.target.value === 'todos' ? 'todos' : Number(e.target.value),
+              )
+            }
+          >
+            <option value="todos">Todos</option>
+            {posicionesFiltro.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.nombre}
+                {p.sinOps ? ' (sin operaciones)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="f2-op-field f2-op-field--inline">
+          <span className="f2-op-field__label">Nivel</span>
+          <select
+            value={String(filtroNivel)}
+            onChange={(e) =>
+              setFiltroNivel(
+                e.target.value === 'todos' ? 'todos' : Number(e.target.value),
+              )
+            }
+          >
+            <option value="todos">Todos</option>
+            {NIVELES.map((n) => (
+              <option key={n} value={n}>
+                Nivel {n}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="f2-op-field f2-op-field--inline">
+          <span className="f2-op-field__label">Tecnología</span>
+          <select
+            value={String(filtroTech)}
+            onChange={(e) => {
+              const v = e.target.value;
+              setFiltroTech(
+                v === 'todos' || v === 'sin' || v === 'tronco' ? v : Number(v),
+              );
+            }}
+          >
+            <option value="todos">Todas</option>
+            <option value="sin">Sin tecnología</option>
+            <option value="tronco">Tronco común</option>
+            {techsActivas.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {hayFiltros && (
+          <button
+            type="button"
+            className="f2-embed-bulk__btn f2-op-filtros__limpiar"
+            onClick={limpiarFiltros}
+          >
+            Quitar filtros
+          </button>
+        )}
+      </section>
+
+      <section className="f2-embed-panel f2-embed-panel--list" aria-label="Operaciones">
+        <div className="f2-op-list-head f2-op-list-head--panel">
+          <label className="f2-op-check-all">
+            <input
+              type="checkbox"
+              checked={todasVisiblesMarcadas}
+              disabled={grupos.length === 0 || Boolean(bulkProgreso)}
+              onChange={toggleTodasVisibles}
+            />
+            <span>
+              {!hayFiltros
+                ? `Marcar todas (${grupos.length})`
+                : grupos.length === 1
+                  ? 'Marcar la que se ve'
+                  : `Marcar las ${grupos.length} que se ven`}
+            </span>
+          </label>
+          <span className="f2-op-legend" aria-hidden>
+            <span className="f2-op-dot f2-op-dot--tech" /> con tecnología
+            <span className="f2-op-dot f2-op-dot--tronco" /> tronco común
+            <span className="f2-op-dot f2-op-dot--sin" /> sin tecnología
+          </span>
+        </div>
+
+        {grupos.length === 0 ? (
+          <div className="f2-embed-empty-block">
+            <p className="f2-embed-empty">
+              {hayFiltros
+                ? 'No hay operaciones con esos filtros.'
+                : 'Este área todavía no tiene operaciones. Usa «+ Agregar operaciones».'}
+            </p>
+            {hayFiltros && (
+              <button type="button" className="f2-embed-bulk__btn" onClick={limpiarFiltros}>
+                Quitar filtros
+              </button>
+            )}
+          </div>
+        ) : (
+          <ul className="f2-op-list">
+            {grupos.map((g) => {
+              const ids = g.ops.map((op) => op.id);
+              const nSel = ids.filter((id) => opsIdsSeleccionadas.includes(id)).length;
+              const abierto = gruposAbiertos.includes(g.key);
+              const puestos = Array.from(
+                new Map(
+                  g.ops.map((op) => {
+                    const p = posicionDeOp(op);
+                    return [p.id ?? -1, p.nombre] as const;
+                  }),
+                ).entries(),
+              ).sort((a, b) => a[1].localeCompare(b[1], 'es'));
+              const celda = new Map<string, Evaluacion>();
+              g.ops.forEach((op) => {
+                celda.set(`${posicionDeOp(op).id ?? -1}-${nivelDeOp(op)}`, op);
+              });
+              const conSeguridad = g.ops.some((op) => op.es_prerrequisito_seguridad);
+              const guardandoGrupo =
+                Boolean(bulkProgreso) || g.ops.some((op) => op.id === savingId);
+              return (
+                <li
+                  key={g.key}
+                  className={`f2-op-card${nSel > 0 ? ' is-selected' : ''}`}
+                >
+                  <div className="f2-op-card__head">
+                    <label className="f2-op-card__check">
+                      <input
+                        type="checkbox"
+                        checked={nSel === ids.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = nSel > 0 && nSel < ids.length;
+                        }}
+                        disabled={Boolean(bulkProgreso)}
+                        onChange={() => toggleGrupo(g)}
+                        aria-label={`Marcar ${g.nombre}`}
+                      />
+                    </label>
+                    <div className="f2-op-card__body">
+                      <span className="f2-op-card__nombre">
+                        {g.nombre}
+                        {conSeguridad && (
+                          <FaLock
+                            className="f2-op-card__lock"
+                            title="Tiene requisito de seguridad"
+                            aria-label="Tiene requisito de seguridad"
+                          />
+                        )}
+                      </span>
+                      <div className="f2-op-card__chips">
+                        {resumenTechGrupo(g).map((c) => (
+                          <span
+                            key={c.label}
+                            className={`f2-embed-chip${
+                              c.tipo === 'tronco'
+                                ? ' f2-embed-chip--tronco'
+                                : c.tipo === 'tech'
+                                  ? ' f2-embed-chip--tech'
+                                  : ' f2-embed-chip--muted'
+                            }`}
+                          >
+                            {c.label}
+                          </span>
+                        ))}
+                        {guardandoGrupo && (
+                          <span className="f2-embed-inline-saving">Guardando…</span>
+                        )}
+                      </div>
+                    </div>
+                    <table className="f2-op-mini" aria-label={`Puestos y niveles de ${g.nombre}`}>
+                      <thead>
+                        <tr>
+                          <th />
+                          {NIVELES.map((n) => (
+                            <th key={n} scope="col">N{n}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {puestos.map(([pid, nombre]) => (
+                          <tr key={pid}>
+                            <th scope="row" title={nombre}>{nombre}</th>
+                            {NIVELES.map((n) => {
+                              const op = celda.get(`${pid}-${n}`);
+                              return (
+                                <td key={n}>
+                                  {op ? (
+                                    <span
+                                      className={`f2-op-dot f2-op-dot--${estadoCelda(op)}`}
+                                      title={`${nombre}, Nivel ${n}: ${
+                                        etiquetasOp(op).join(', ') || 'sin tecnología'
+                                      }`}
+                                    />
+                                  ) : (
+                                    <span className="f2-op-dot f2-op-dot--none" title="No está" />
+                                  )}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <button
+                      type="button"
+                      className="f2-embed-bulk__btn f2-op-card__toggle"
+                      aria-expanded={abierto}
+                      onClick={() => toggleGrupoAbierto(g.key)}
+                    >
+                      {abierto ? 'Ocultar' : 'Ver puestos'}
+                    </button>
+                  </div>
+
+                  {abierto && (
+                    <ul className="f2-op-detail">
+                      {[...g.ops]
+                        .sort((a, b) => {
+                          const pa = posicionDeOp(a).nombre.localeCompare(
+                            posicionDeOp(b).nombre,
+                            'es',
+                          );
+                          return pa !== 0 ? pa : (nivelDeOp(a) ?? 0) - (nivelDeOp(b) ?? 0);
+                        })
+                        .map((op) => {
+                          const marcada = opsIdsSeleccionadas.includes(op.id);
+                          const segAbierta = opSeguridadId === op.id;
+                          const labels = etiquetasOp(op);
+                          return (
+                            <li key={op.id} className="f2-op-detail__row">
+                              <div className="f2-op-detail__main">
+                                <input
+                                  type="checkbox"
+                                  checked={marcada}
+                                  disabled={Boolean(bulkProgreso)}
+                                  onChange={() =>
+                                    setOpsIdsSeleccionadas((prev) =>
+                                      prev.includes(op.id)
+                                        ? prev.filter((id) => id !== op.id)
+                                        : [...prev, op.id],
+                                    )
+                                  }
+                                  aria-label={`Marcar ${posicionDeOp(op).nombre} Nivel ${nivelDeOp(op) ?? '?'}`}
+                                />
+                                <span className="f2-op-detail__pos">
+                                  {posicionDeOp(op).nombre} · Nivel {nivelDeOp(op) ?? '?'}
+                                </span>
+                                <span className="f2-op-detail__chips">
+                                  {labels.length === 0 ? (
+                                    <span className="f2-embed-chip f2-embed-chip--muted">
+                                      Sin tecnología
+                                    </span>
+                                  ) : (
+                                    labels.map((l) => (
+                                      <span
+                                        key={l}
+                                        className={`f2-embed-chip${
+                                          l === 'Tronco común'
+                                            ? ' f2-embed-chip--tronco'
+                                            : ' f2-embed-chip--tech'
+                                        }`}
+                                      >
+                                        {l}
+                                      </span>
+                                    ))
+                                  )}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={`f2-embed-op-candado-btn${
+                                    op.es_prerrequisito_seguridad ? ' has-candado' : ''
+                                  }${segAbierta ? ' is-open' : ''}`}
+                                  aria-expanded={segAbierta}
+                                  onClick={() => setOpSeguridadId(segAbierta ? null : op.id)}
+                                >
+                                  {op.es_prerrequisito_seguridad && <FaLock aria-hidden />}{' '}
+                                  Seguridad
+                                </button>
+                              </div>
+                              {segAbierta && renderSeguridad(op)}
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <details
+        className="f2-embed-advanced"
+        open={panelTechsAbierto}
+        onToggle={(e) => setPanelTechsAbierto((e.target as HTMLDetailsElement).open)}
+      >
+        <summary className="f2-embed-advanced__summary">
+          Administrar tecnologías del área ({tecnologias.length})
+        </summary>
+        <div className="f2-embed-advanced__body">
+          <FormularioTecnologias
+            areaId={areaId}
+            tecnologias={tecnologias}
+            onRefresh={async () => {
+              await cargarArea(areaId);
+            }}
+            onError={setError}
+          />
+        </div>
+      </details>
+
+      {opsSeleccionadasVisibles.length > 0 && (
+        <div
+          className="f2-op-actionbar"
+          role="region"
+          aria-label="Acciones para las marcadas"
+          style={{ bottom: barraBottom }}
+        >
+          <span className="f2-op-actionbar__count">
+            {bulkProgreso
+              ? `Aplicando… ${bulkProgreso.hecho} de ${bulkProgreso.total}`
+              : `${plural(gruposSeleccionados, 'operación marcada', 'operaciones marcadas')}`}
+          </span>
+          <select
+            value={accionMasiva}
+            disabled={Boolean(bulkProgreso)}
+            onChange={(e) => setAccionMasiva(e.target.value as AccionMasiva)}
+            aria-label="Qué hacer"
+          >
+            {ACCIONES.map((a) => (
+              <option key={a.value} value={a.value}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+          {necesitaTechMasiva && (
+            <select
+              value={techMasivaId === '' ? '' : String(techMasivaId)}
+              disabled={Boolean(bulkProgreso) || techsActivas.length === 0}
+              onChange={(e) =>
+                setTechMasivaId(e.target.value === '' ? '' : Number(e.target.value))
+              }
+              aria-label="Tecnología"
+            >
+              <option value="">Elige la tecnología…</option>
+              {techsActivas.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className="f2-embed-plantillas-hint__btn"
+            disabled={Boolean(bulkProgreso) || (necesitaTechMasiva && techMasivaId === '')}
+            onClick={() => void aplicarMasivo()}
+          >
+            Aplicar
+          </button>
+          <button
+            type="button"
+            className="f2-embed-bulk__btn"
+            disabled={Boolean(bulkProgreso)}
+            onClick={() => setOpsIdsSeleccionadas([])}
+          >
+            Desmarcar
+          </button>
+        </div>
       )}
     </div>
   );
