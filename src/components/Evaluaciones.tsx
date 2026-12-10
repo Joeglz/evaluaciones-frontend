@@ -22,7 +22,7 @@ import {
   FaRedo,
   FaEllipsisV,
 } from 'react-icons/fa';
-import { apiService, Area, Grupo, Posicion, User, ListaAsistencia, ListaAsistenciaCreate, FirmaEvaluacion, FirmaEvaluacionUsuario, EvaluacionUsuario, ProgresoNivel, Tecnologia, getMediaUrl } from '../services/api';
+import { apiService, Area, Grupo, Posicion, User, ListaAsistencia, ListaAsistenciaCreate, FirmaEvaluacion, FirmaEvaluacionUsuario, EvaluacionUsuario, Tecnologia, getMediaUrl } from '../services/api';
 import { useToast } from '../hooks/useToast';
 import { useConfirm } from '../hooks/useConfirm';
 import ToastContainer from './ToastContainer';
@@ -133,10 +133,8 @@ const Evaluaciones: React.FC<EvaluacionesProps> = ({
   const [evaluacionGuardadaInfo, setEvaluacionGuardadaInfo] = useState<EvaluacionUsuario | null>(null);
   const [nivelesDisponibles, setNivelesDisponibles] = useState<number[]>([]);
   const [nivelSeleccionado, setNivelSeleccionado] = useState<number | null>(null);
-  const [nivelesCompletos, setNivelesCompletos] = useState<Record<number, boolean>>({});
-  const [nivelesCompletosPorUsuario, setNivelesCompletosPorUsuario] = useState<Record<number, Record<number, boolean>>>({});
+  const listaNivelesDesactualizadaRef = useRef(false);
   const [guardandoFirma, setGuardandoFirma] = useState(false);
-const [progresosNivel, setProgresosNivel] = useState<Record<number, Record<number, ProgresoNivel>>>({});
 const [nivelFiltroUsuarios, setNivelFiltroUsuarios] = useState<number | 'todos'>('todos');
   const [techFiltroUsuarios, setTechFiltroUsuarios] = useState<number | 'todos'>('todos');
   const [techsFiltroArea, setTechsFiltroArea] = useState<Tecnologia[]>([]);
@@ -768,108 +766,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
   }, [searchTerm, currentView, usuarios, selectedArea, selectedGrupo, selectedPosicion]);
 
-  useEffect(() => {
-    if (currentView !== 'usuarios') return;
-
-    const usuariosPendientes = filteredUsuarios.filter(
-      (usuario) => !nivelesCompletosPorUsuario[usuario.id]
-    );
-
-    if (usuariosPendientes.length === 0) {
-      return;
-    }
-
-    const abortController = new AbortController();
-
-    /**
-     * Agrupa por (área, posición): una sola petición de operaciones y una sola
-     * de intentos para todo el lote, en vez de 2+ peticiones por persona.
-     */
-    const lotes = new Map<string, { areaId: number; posicionId: number; usuarios: User[] }>();
-    usuariosPendientes.forEach((usuario) => {
-      const areaId = Array.isArray(usuario.areas) && usuario.areas.length > 0
-        ? usuario.areas[0]
-        : (typeof usuario.areas === 'number' ? usuario.areas : undefined);
-      const posicionId = selectedPosicion?.id ?? usuario.posicion;
-      if (!areaId || !posicionId) {
-        return;
-      }
-      const clave = `${areaId}:${posicionId}`;
-      const lote = lotes.get(clave);
-      if (lote) {
-        lote.usuarios.push(usuario);
-      } else {
-        lotes.set(clave, { areaId: Number(areaId), posicionId: Number(posicionId), usuarios: [usuario] });
-      }
-    });
-
-    const TAMANO_LOTE = 100;
-
-    const cargarLote = async (lote: { areaId: number; posicionId: number; usuarios: User[] }) => {
-      const evaluaciones = await apiService.getEvaluaciones({
-        area_id: lote.areaId,
-        posicion_id: lote.posicionId,
-        es_plantilla: false,
-      });
-      for (let i = 0; i < lote.usuarios.length; i += TAMANO_LOTE) {
-        if (abortController.signal.aborted) return;
-        const usuariosTramo = lote.usuarios.slice(i, i + TAMANO_LOTE);
-        const resumen = await apiService.getResumenEvaluacionesUsuario({
-          usuarios: usuariosTramo.map((u) => u.id),
-          posicion_id: lote.posicionId,
-        });
-        if (abortController.signal.aborted) return;
-
-        const porUsuario: Record<number, Record<number, EvaluacionUsuario>> = {};
-        resumen.forEach((registro) => {
-          if (!porUsuario[registro.usuario]) {
-            porUsuario[registro.usuario] = {};
-          }
-          porUsuario[registro.usuario][registro.evaluacion] = registro as unknown as EvaluacionUsuario;
-        });
-
-        const nuevos: Record<number, Record<number, boolean>> = {};
-        usuariosTramo.forEach((usuario) => {
-          const { completados } = calcularResumenNiveles(evaluaciones || [], porUsuario[usuario.id] ?? {});
-          nuevos[usuario.id] = completados;
-        });
-        setNivelesCompletosPorUsuario((prev) => ({ ...prev, ...nuevos }));
-      }
-    };
-
-    const cargarResumenes = async () => {
-      await Promise.all(
-        Array.from(lotes.values()).map(async (lote) => {
-          try {
-            await cargarLote(lote);
-          } catch (prefetchError) {
-            if (!abortController.signal.aborted) {
-              console.error('Error al precargar resumen de niveles', lote, prefetchError);
-            }
-          }
-        })
-      );
-    };
-
-    void cargarResumenes();
-
-    return () => {
-      abortController.abort();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentView, filteredUsuarios]);
-
-  useEffect(() => {
-    if (!selectedUser) {
-      return;
-    }
-
-    const resumen = nivelesCompletosPorUsuario[selectedUser.id];
-    if (resumen) {
-      setNivelesCompletos(resumen);
-    }
-  }, [selectedUser, nivelesCompletosPorUsuario]);
-
   const ordenarUsuariosPorEmpleado = (lista: User[]) =>
     [...lista].sort((a, b) => {
       const na = a.numero_empleado ?? '';
@@ -900,69 +796,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       cancelLabel: 'Seguir editando',
       danger: true,
     });
-  };
-
-  const loadProgresosNivel = async (posicionId?: number | null) => {
-    try {
-      const params = posicionId ? { posicion: posicionId } : undefined;
-      const progresosLista = await apiService.getProgresosNivelAll(params);
-      const progresos = (progresosLista as ProgresoNivel[]);
-
-      if (progresos.length === 0) {
-        return;
-      }
-
-      const progresosAgrupados: Record<number, Record<number, ProgresoNivel>> = {};
-      const completadosAgrupados: Record<number, Record<number, boolean>> = {};
-
-      progresos.forEach((progreso) => {
-        if (!progresosAgrupados[progreso.usuario]) {
-          progresosAgrupados[progreso.usuario] = {};
-        }
-        progresosAgrupados[progreso.usuario][progreso.nivel] = progreso;
-
-        if (!completadosAgrupados[progreso.usuario]) {
-          completadosAgrupados[progreso.usuario] = {};
-        }
-        completadosAgrupados[progreso.usuario][progreso.nivel] = progreso.completado;
-      });
-
-      setProgresosNivel((prev) => {
-        const next = { ...prev };
-        Object.entries(progresosAgrupados).forEach(([usuarioIdStr, nivelesPorNivel]) => {
-          const usuarioId = Number(usuarioIdStr);
-          next[usuarioId] = {
-            ...(prev[usuarioId] ?? {}),
-            ...(nivelesPorNivel as Record<number, ProgresoNivel>),
-          };
-        });
-        return next;
-      });
-
-      setNivelesCompletosPorUsuario((prev) => {
-        const next = { ...prev };
-        Object.entries(completadosAgrupados).forEach(([usuarioIdStr, nivelesApi]) => {
-          const usuarioId = Number(usuarioIdStr);
-          const anterior = prev[usuarioId] ?? {};
-          const fusionado: Record<number, boolean> = { ...anterior };
-          Object.entries(nivelesApi).forEach(([nivelStr, apiCompletado]) => {
-            const nivel = Number(nivelStr);
-            const prevCompletado = anterior[nivel];
-            /* ProgresoNivel (backend) y calcularResumenNiveles (firmas en EvaluacionUsuario)
-             * pueden discrepar; no bajar un nivel ya marcado completo por el resumen de evaluaciones. */
-            if (prevCompletado === true && apiCompletado === false) {
-              fusionado[nivel] = true;
-            } else {
-              fusionado[nivel] = Boolean(apiCompletado);
-            }
-          });
-          next[usuarioId] = fusionado;
-        });
-        return next;
-      });
-    } catch (error) {
-      console.error('Error al cargar progresos de nivel:', error);
-    }
   };
 
   const loadUsuariosEvaluacionesContext = async (
@@ -998,11 +831,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       const usuariosOrdenados = ordenarUsuariosPorEmpleado(usuariosAll);
       setUsuarios(usuariosOrdenados);
       setUsuariosRegulares(usuariosOrdenados.filter((user) => user.role === 'USUARIO'));
-      if (posicion?.id != null) {
-        await loadProgresosNivel(posicion.id);
-      } else {
-        await loadProgresosNivel();
-      }
     } catch (err) {
       console.error('Error al cargar usuarios para evaluaciones:', err);
       showError('No se pudieron cargar los usuarios para este contexto');
@@ -1134,7 +962,18 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     void loadUsuariosEvaluacionesContext(selectedArea, selectedGrupo, posicion);
   };
 
+  useEffect(() => {
+    if (currentView !== 'usuarios' || !listaNivelesDesactualizadaRef.current) return;
+    listaNivelesDesactualizadaRef.current = false;
+    void loadUsuariosEvaluacionesContext(selectedArea, selectedGrupo, selectedPosicion, {
+      manageLoading: false,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentView]);
+
   const handleUserClick = (user: User) => {
+    // Al volver a la lista se recargan sus cuadritos (pudo haber evaluaciones o firmas nuevas).
+    listaNivelesDesactualizadaRef.current = true;
     setSelectedUser(user);
     setVerTodasTechs(false);
     setCurrentView('usuario-detalle');
@@ -1224,13 +1063,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         }
         return nivelesOrdenados.length > 0 ? nivelesOrdenados[0] : null;
       });
- 
-      const { completados } = calcularResumenNiveles(evaluaciones || [], guardadasMap);
-      setNivelesCompletos(completados);
-      setNivelesCompletosPorUsuario((prev) => ({
-        ...prev,
-        [user.id]: completados
-      }));
 
       if (area?.fase2_activa && areaId) {
         try {
@@ -1260,13 +1092,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       setEvaluacionesUsuarioGuardadas({});
       setNivelesDisponibles([]);
       setNivelSeleccionado(null);
-      setNivelesCompletos({});
-      setNivelesCompletosPorUsuario((prev) => {
-        if (!(user.id in prev)) return prev;
-        const actualizado = { ...prev };
-        delete actualizado[user.id];
-        return actualizado;
-      });
     } finally {
       setLoading(false);
     }
@@ -1578,9 +1403,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       await apiService.reiniciarAvanceEvaluacionUsuario(detalle.id);
       if (selectedUser) {
         await loadEvaluacionesUsuario(selectedUser);
-      }
-      if (selectedPosicion?.id) {
-        await loadProgresosNivel(selectedPosicion.id);
       }
       showSuccess('Avance de la evaluación reiniciado.');
     } catch (err: any) {
@@ -2019,11 +1841,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         console.error('Error al actualizar la evaluación del usuario tras firmar', detalleError);
       }
 
-      if (selectedPosicion?.id) {
-        await loadProgresosNivel(selectedPosicion.id);
-      } else {
-        await loadProgresosNivel();
-      }
 
       isDrawingRef.current = false;
       setFirmaModalAbierta(null);
@@ -2228,11 +2045,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         showSuccess('Evaluación guardada exitosamente');
       }
 
-      if (selectedPosicion?.id) {
-        await loadProgresosNivel(selectedPosicion.id);
-      } else {
-        await loadProgresosNivel();
-      }
       await loadEvaluacionesUsuario(selectedUser);
       setCurrentView('usuario-detalle');
     } catch (error: any) {
@@ -2365,11 +2177,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         }
         break;
       case 'usuario-detalle':
-        if (selectedPosicion?.id) {
-          loadProgresosNivel(selectedPosicion.id);
-        } else {
-          loadProgresosNivel();
-        }
         setSelectedUser(null);
         setCurrentView('usuarios');
         break;
@@ -2389,11 +2196,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         setHasSignature({});
         setFirmasUsuario({});
         setFirmasPendientes({});
-        if (selectedPosicion?.id) {
-          loadProgresosNivel(selectedPosicion.id);
-        } else {
-          loadProgresosNivel();
-        }
         break;
       }
       case 'onboarding':
@@ -2417,11 +2219,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
           if (usuarioSeleccionado) {
             setSelectedUser(usuarioSeleccionado);
             setCurrentView('usuario-detalle');
-            if (selectedPosicion?.id) {
-              loadProgresosNivel(selectedPosicion.id);
-          } else {
-              loadProgresosNivel();
-          }
         } else {
             // Si no se encuentra el usuario, ir a grupos
           setCurrentView('grupos');
@@ -2446,11 +2243,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         setFechasUsuarios({});
         setIsEditing(false);
         setEditingListaId(null);
-        if (selectedPosicion?.id) {
-          loadProgresosNivel(selectedPosicion.id);
-        } else {
-          loadProgresosNivel();
-        }
         break;
     }
   };
@@ -3096,12 +2888,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
               if (nivelFiltroUsuarios === 'todos') {
                 return true;
               }
-              const progresoUsuario = progresosNivel[user.id];
-              if (!progresoUsuario) {
-                return false;
-              }
-              const progresoNivel = progresoUsuario[nivelFiltroUsuarios];
-              return progresoNivel ? progresoNivel.completado : false;
+              return Boolean(user.niveles_completos?.[nivelFiltroUsuarios]);
             });
 
             return usuariosFiltrados.length > 0 ? (
@@ -3134,23 +2921,10 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
                 </div>
                 <div className="usuario-cuadro">
                   {[4, 1, 3, 2].map((nivel) => {
-                    // Usar niveles_completos del backend como fuente principal
-                    let completado = Boolean(user.niveles_completos?.[nivel]);
-                    
-                    // Fallback: usar nivelesCompletosPorUsuario si no viene del backend
-                    if (!completado) {
-                    const resumenUsuario = nivelesCompletosPorUsuario[user.id] || {};
-                      completado = Boolean(resumenUsuario[nivel]);
-                    }
-                    
-                    // Último fallback: usar progresosNivel
-                    if (!completado && progresosNivel[user.id]) {
-                      const progresoUsuario = progresosNivel[user.id];
-                      if (progresoUsuario && progresoUsuario[nivel] !== undefined) {
-                        completado = progresoUsuario[nivel].completado;
-                      }
-                    }
-                    
+                    // Mismo cálculo que la ficha (backend: 90% por posición del área,
+                    // con el catálogo de techs de la persona). Sin otras fuentes.
+                    const completado = Boolean(user.niveles_completos?.[nivel]);
+
                     const esActivo = selectedUser?.id === user.id && nivelSeleccionado === nivel;
                     const clases = [
                       'cuadro-item',
@@ -3219,9 +2993,6 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
 
     const nivelActual = nivelSeleccionado;
     const fechaActual = new Date().toLocaleDateString('es-ES');
-    const resumenActual = selectedUser
-      ? (nivelesCompletosPorUsuario[selectedUser.id] || nivelesCompletos)
-      : nivelesCompletos;
 
     const indiceNivelActual = nivelActual
       ? nivelesDisponibles.findIndex((nivel) => nivel === nivelActual)
@@ -3280,90 +3051,17 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
           ];
     const mostrarFiltrosTech = fase2ActivaFicha && gruposEvaluacionesNivel.length > 0;
 
-    const posicionVistaDetalle =
-      selectedPosicion?.id ?? selectedUser.posicion ?? null;
-    const nivelesBackendMismaPosicion =
-      posicionVistaDetalle == null ||
-      selectedUser.posicion == null ||
-      Number(selectedUser.posicion) === Number(posicionVistaDetalle);
-
-    // Cuadritos N1–N4: con chip tech/tronco/otras, avance solo de ese subconjunto
-    const nivelesCompletosPorChip =
+    // Cuadritos N1–N4: solo con el catálogo de esta ficha (mismo cálculo que el
+    // listado): 90% por posición, sin orden obligatorio. Con chip
+    // tech/tronco/otras, avance solo de ese subconjunto.
+    const nivelesCompletosFicha = calcularResumenNiveles(
       fase2ActivaFicha && filtroGrupoEfectivo !== 'todas'
-        ? calcularResumenNiveles(
-            filtrarEvaluacionesPorClaveGrupo(evaluacionesUsuario, filtroGrupoEfectivo),
-            evaluacionesUsuarioGuardadas
-          ).completados
-        : null;
+        ? filtrarEvaluacionesPorClaveGrupo(evaluacionesUsuario, filtroGrupoEfectivo)
+        : evaluacionesUsuario,
+      evaluacionesUsuarioGuardadas
+    ).completados;
 
-    const isNivelCompleto = (nivel: number): boolean => {
-      if (!selectedUser) {
-        return false;
-      }
-
-      if (nivelesCompletosPorChip) {
-        return Boolean(nivelesCompletosPorChip[nivel]);
-      }
-
-      // Resumen calculado al cargar evaluaciones para la posición del breadcrumb
-      if (Object.prototype.hasOwnProperty.call(nivelesCompletos, nivel)) {
-        return Boolean(nivelesCompletos[nivel]);
-      }
-
-      const resumenUsuario = nivelesCompletosPorUsuario[selectedUser.id];
-      if (resumenUsuario && resumenUsuario[nivel] !== undefined) {
-        return Boolean(resumenUsuario[nivel]);
-      }
-
-      // niveles_completos del usuario es solo para la posición principal; no usarlo
-      // si estamos viendo otra posición asignada (varias posiciones).
-      if (
-        nivelesBackendMismaPosicion &&
-        selectedUser.niveles_completos &&
-        selectedUser.niveles_completos[nivel] !== undefined
-      ) {
-        return Boolean(selectedUser.niveles_completos[nivel]);
-      }
-
-      const progresoUsuario = progresosNivel[selectedUser.id];
-      if (progresoUsuario && progresoUsuario[nivel] !== undefined) {
-        return progresoUsuario[nivel].completado;
-      }
-
-      // Fallback: usar la lógica basada en evaluaciones si no hay datos precargados
-      const evaluacionUsuarioCompletas = Object.values(evaluacionesUsuarioGuardadas).filter(
-        (registro) => registro.usuario === selectedUser.id
-      );
-
-      const evaluacionesNivel = evaluacionesUsuario.filter((evaluacion) => {
-        const nivelEvaluacion =
-          evaluacion.nivel_posicion_data?.nivel ??
-          evaluacion.nivel ??
-          null;
-        return nivelEvaluacion === nivel;
-      });
-
-      if (evaluacionesNivel.length > 0) {
-        return evaluacionesNivel.every((evaluacion) => {
-          const registro = evaluacionUsuarioCompletas.find(
-            (detalle) => detalle.evaluacion === evaluacion.id
-          );
-
-          if (!registro) {
-            return false;
-          }
-
-          const estadoFirmasUsuario = (registro.estado_firmas_usuario || '').toLowerCase();
-          const firmasCompletasUsuario = estadoFirmasUsuario === 'firmas_completas';
-          const minimo = evaluacion.minimo_aprobatorio ?? 70;
-          const aprobada = evaluacionCumpleMinimo(minimo, registro.resultado_final);
-          return firmasCompletasUsuario && aprobada;
-        });
-      }
-
-      // Último fallback: usar resumenActual
-      return Boolean(resumenActual[nivel]);
-    };
+    const isNivelCompleto = (nivel: number): boolean => Boolean(nivelesCompletosFicha[nivel]);
 
     return (
       <div className="evaluaciones-section usuario-detalle-vista" ref={printContentRef}>

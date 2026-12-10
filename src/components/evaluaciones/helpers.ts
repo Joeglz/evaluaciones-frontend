@@ -455,11 +455,25 @@ export function agruparEvaluacionesPorTecnologia<T extends {
 /** Alineado con `users/nivel_completitud.py` (porcentaje mínimo para marcar nivel completo). */
 export const PORCENTAJE_MINIMO_NIVEL_COMPLETO = 90;
 
+/** Posición de una operación (vía nivel_posicion o posición directa). */
+const posicionDeOperacion = (evaluacion: any): number | null => {
+  const posicion = evaluacion.nivel_posicion_data?.posicion ?? evaluacion.posicion ?? null;
+  return posicion == null ? null : Number(posicion);
+};
+
+/**
+ * Niveles completos según 02-evaluaciones.md («por usuario / posición»):
+ * el 90% se mide por separado en cada posición (no se suman las operaciones de
+ * varias posiciones). Un nivel queda completo si se cumple en alguna de las
+ * posiciones del listado. No exige completar los niveles en orden.
+ * Alineado con `users/nivel_completitud.py` y `niveles_completos` del listado.
+ */
 export const calcularResumenNiveles = (
   evaluacionesLista: any[],
   guardadasMap: Record<number, EvaluacionUsuario>
 ) => {
   const stats: Record<number, { total: number; completadas: number }> = {};
+  const statsPorPosicion = new Map<string, { nivel: number; total: number; completadas: number }>();
 
   evaluacionesLista.forEach((evaluacion) => {
     const nivel =
@@ -474,11 +488,17 @@ export const calcularResumenNiveles = (
     if (!stats[nivel]) {
       stats[nivel] = { total: 0, completadas: 0 };
     }
+    const clavePosicion = `${posicionDeOperacion(evaluacion) ?? 'sin'}:${nivel}`;
+    let porPosicion = statsPorPosicion.get(clavePosicion);
+    if (!porPosicion) {
+      porPosicion = { nivel, total: 0, completadas: 0 };
+      statsPorPosicion.set(clavePosicion, porPosicion);
+    }
 
     stats[nivel].total += 1;
+    porPosicion.total += 1;
 
     const evaluacionGuardada = guardadasMap[evaluacion.id];
-    const estado = (evaluacionGuardada?.estado || '').toLowerCase();
     const estadoFirmasUsuario = (evaluacionGuardada?.estado_firmas_usuario || '').toLowerCase();
     const firmasCompletas = estadoFirmasUsuario === 'firmas_completas';
     const minimo = evaluacion.minimo_aprobatorio ?? 70;
@@ -486,16 +506,18 @@ export const calcularResumenNiveles = (
 
     if (firmasCompletas && aprobada) {
       stats[nivel].completadas += 1;
+      porPosicion.completadas += 1;
     }
   });
 
   const completados: Record<number, boolean> = {};
-  Object.entries(stats).forEach(([nivel, valores]) => {
-    const nivelNumero = Number(nivel);
-    const { total, completadas } = valores;
-    completados[nivelNumero] =
-      total > 0 &&
-      completadas * 100 >= total * PORCENTAJE_MINIMO_NIVEL_COMPLETO;
+  Object.keys(stats).forEach((nivel) => {
+    completados[Number(nivel)] = false;
+  });
+  statsPorPosicion.forEach(({ nivel, total, completadas }) => {
+    if (total > 0 && completadas * 100 >= total * PORCENTAJE_MINIMO_NIVEL_COMPLETO) {
+      completados[nivel] = true;
+    }
   });
 
   return { stats, completados };
