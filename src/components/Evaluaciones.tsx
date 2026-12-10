@@ -41,6 +41,7 @@ import {
   etiquetaCortaBloqueoFase2,
   posicionPrincipalId,
   resolverAreaDeUsuario,
+  idsAreasDeUsuario,
   etiquetaChipGrupo,
   agruparEvaluacionesPorTecnologia,
   filtrarEvaluacionesPorClaveGrupo,
@@ -146,6 +147,61 @@ const firmaCanvasRef = useRef<HTMLCanvasElement>(null);
   const firmaHuboTrazoRef = useRef(false);
   const isDrawingRef = useRef(false);
   const abriendoParaEditarAdminRef = useRef(false);
+
+  /*
+   * El listado /users/evaluaciones/ ya no trae puntos ni criterios (payload ligero).
+   * Antes de abrir el formulario o el PDF se pide el detalle una vez por evaluación;
+   * sin esto "Puntos a evaluar" salía vacío y no se podía calificar.
+   */
+  const detallesEvaluacionRef = useRef<Record<number, any>>({});
+
+  /*
+   * Lista de supervisores/entrenadores para el formulario. Un operador (rol Usuario)
+   * no tiene permiso de leer /users/ (403) y antes no podía abrir ni firmar nada:
+   * para él basta el supervisor ya registrado en su intento.
+   */
+  const obtenerUsuariosSupervision = async (
+    detalle?: Pick<EvaluacionUsuario, 'supervisor' | 'supervisor_nombre'> | null
+  ): Promise<User[]> => {
+    if (isRegularUser) {
+      if (!detalle?.supervisor) return [];
+      const nombre = detalle.supervisor_nombre || 'Supervisor';
+      return [
+        {
+          id: detalle.supervisor,
+          full_name: nombre,
+          first_name: nombre,
+          last_name: '',
+          username: '',
+          email: '',
+          role: 'SUPERVISOR',
+          role_display: 'Supervisor',
+        } as unknown as User,
+      ];
+    }
+    const data = await apiService.getUsers({
+      role: 'ADMIN,ENTRENADOR,SUPERVISOR',
+      is_active: true,
+      minimal: true,
+    });
+    return data.results ?? [];
+  };
+  const conDetalleEvaluacion = async (evaluacion: any): Promise<any> => {
+    if (!evaluacion?.id || Array.isArray(evaluacion.puntos_evaluacion)) {
+      return evaluacion;
+    }
+    let detalle = detallesEvaluacionRef.current[evaluacion.id];
+    if (!detalle) {
+      detalle = await apiService.getEvaluacion(evaluacion.id);
+      detallesEvaluacionRef.current[evaluacion.id] = detalle;
+    }
+    return {
+      ...detalle,
+      ...evaluacion,
+      puntos_evaluacion: detalle.puntos_evaluacion ?? [],
+      criterios_evaluacion: detalle.criterios_evaluacion ?? [],
+    };
+  };
   const editandoEvaluacionComoAdminRef = useRef(false);
   /** Evita que initRegular del usuario regular pise el flujo abierto desde notificaciones. */
   const inicializacionRegularListaRef = useRef(false);
@@ -160,6 +216,10 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
 
   // Estados para filtros y búsqueda
   const [searchTerm, setSearchTerm] = useState('');
+  /** Búsqueda global de personas desde la vista de Áreas (nombre o número de empleado). */
+  const [busquedaGlobal, setBusquedaGlobal] = useState('');
+  const [resultadosBusquedaGlobal, setResultadosBusquedaGlobal] = useState<User[]>([]);
+  const [buscandoGlobal, setBuscandoGlobal] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [descargandoPdf, setDescargandoPdf] = useState(false);
@@ -324,11 +384,12 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         }
         const detalle = await apiService.getEvaluacionUsuario(evaluacionUsuarioIdParaAbrir);
         const [user, evaluacion, supervisoresData] = await Promise.all([
-          apiService.getUser(detalle.usuario),
+          // Operador: no puede leer /users/<id>/ (403); su propio usuario viene de /me.
+          isRegularUser ? apiService.getCurrentUser() : apiService.getUser(detalle.usuario),
           apiService.getEvaluacion(detalle.evaluacion),
-          apiService.getUsers({ role: 'ADMIN,ENTRENADOR,SUPERVISOR', is_active: true })
+          obtenerUsuariosSupervision(detalle)
         ]);
-        const particion = particionarUsuariosSupervision(supervisoresData.results || []);
+        const particion = particionarUsuariosSupervision(supervisoresData);
         setSupervisores(particion.supervisores);
         setInstructores(particion.instructores);
         setUsuariosFirmasRolesMixtos(particion.rolesMixtosFirmas);
@@ -610,7 +671,8 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       const filtered = usuariosRegulares.filter(user => 
         user.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        user.email.toLowerCase().includes(searchTerm.toLowerCase())
+        user.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (user.numero_empleado || '').toLowerCase().includes(searchTerm.toLowerCase())
       );
       setUsuariosSeleccionados(filtered);
     } else {
@@ -680,7 +742,8 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
       const filtered = usuariosBase.filter(user => 
         user.full_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        user.email.toLowerCase().includes(searchTerm.toLowerCase())
+        user.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (user.numero_empleado || '').toLowerCase().includes(searchTerm.toLowerCase())
       );
       setFilteredUsuarios(filtered);
     } else if (currentView === 'usuarios' && !searchTerm) {
@@ -717,73 +780,75 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
 
     const abortController = new AbortController();
-    const CONCURRENCY = 4;
 
-    const cargarResumenUsuario = async (usuario: User) => {
-      if (abortController.signal.aborted) return;
-
+    /**
+     * Agrupa por (área, posición): una sola petición de operaciones y una sola
+     * de intentos para todo el lote, en vez de 2+ peticiones por persona.
+     */
+    const lotes = new Map<string, { areaId: number; posicionId: number; usuarios: User[] }>();
+    usuariosPendientes.forEach((usuario) => {
       const areaId = Array.isArray(usuario.areas) && usuario.areas.length > 0
         ? usuario.areas[0]
         : (typeof usuario.areas === 'number' ? usuario.areas : undefined);
-
-      const posicionParaResumen = selectedPosicion?.id ?? usuario.posicion;
-      if (!areaId || !posicionParaResumen) {
-        console.log(`Saltando usuario ${usuario.id}: sin área o posición`, {
-          areaId,
-          posicion: posicionParaResumen,
-        });
+      const posicionId = selectedPosicion?.id ?? usuario.posicion;
+      if (!areaId || !posicionId) {
         return;
       }
+      const clave = `${areaId}:${posicionId}`;
+      const lote = lotes.get(clave);
+      if (lote) {
+        lote.usuarios.push(usuario);
+      } else {
+        lotes.set(clave, { areaId: Number(areaId), posicionId: Number(posicionId), usuarios: [usuario] });
+      }
+    });
 
-      const [evaluaciones, evaluacionesGuardadas] = await Promise.all([
-        apiService.getEvaluaciones({
-          area_id: areaId,
-          posicion_id: posicionParaResumen,
-          es_plantilla: false
-        }),
-        apiService.getEvaluacionesUsuarioAll({
-          usuario: usuario.id,
-          posicion_id: posicionParaResumen,
-        })
-      ]);
+    const TAMANO_LOTE = 100;
 
-      if (abortController.signal.aborted) return;
-
-      const guardadasMap: Record<number, EvaluacionUsuario> = {};
-      evaluacionesGuardadas.forEach((registro) => {
-        guardadasMap[registro.evaluacion] = registro;
+    const cargarLote = async (lote: { areaId: number; posicionId: number; usuarios: User[] }) => {
+      const evaluaciones = await apiService.getEvaluaciones({
+        area_id: lote.areaId,
+        posicion_id: lote.posicionId,
+        es_plantilla: false,
       });
+      for (let i = 0; i < lote.usuarios.length; i += TAMANO_LOTE) {
+        if (abortController.signal.aborted) return;
+        const usuariosTramo = lote.usuarios.slice(i, i + TAMANO_LOTE);
+        const resumen = await apiService.getResumenEvaluacionesUsuario({
+          usuarios: usuariosTramo.map((u) => u.id),
+          posicion_id: lote.posicionId,
+        });
+        if (abortController.signal.aborted) return;
 
-      const { completados } = calcularResumenNiveles(evaluaciones || [], guardadasMap);
+        const porUsuario: Record<number, Record<number, EvaluacionUsuario>> = {};
+        resumen.forEach((registro) => {
+          if (!porUsuario[registro.usuario]) {
+            porUsuario[registro.usuario] = {};
+          }
+          porUsuario[registro.usuario][registro.evaluacion] = registro as unknown as EvaluacionUsuario;
+        });
 
-      if (!abortController.signal.aborted) {
-        setNivelesCompletosPorUsuario((prev) => ({
-          ...prev,
-          [usuario.id]: completados
-        }));
+        const nuevos: Record<number, Record<number, boolean>> = {};
+        usuariosTramo.forEach((usuario) => {
+          const { completados } = calcularResumenNiveles(evaluaciones || [], porUsuario[usuario.id] ?? {});
+          nuevos[usuario.id] = completados;
+        });
+        setNivelesCompletosPorUsuario((prev) => ({ ...prev, ...nuevos }));
       }
     };
 
     const cargarResumenes = async () => {
-      for (let i = 0; i < usuariosPendientes.length; i += CONCURRENCY) {
-        if (abortController.signal.aborted) return;
-        const lote = usuariosPendientes.slice(i, i + CONCURRENCY);
-        await Promise.all(
-          lote.map(async (usuario) => {
-            try {
-              await cargarResumenUsuario(usuario);
-            } catch (prefetchError) {
-              if (!abortController.signal.aborted) {
-                console.error(
-                  'Error al precargar resumen de niveles para el usuario',
-                  usuario.id,
-                  prefetchError
-                );
-              }
+      await Promise.all(
+        Array.from(lotes.values()).map(async (lote) => {
+          try {
+            await cargarLote(lote);
+          } catch (prefetchError) {
+            if (!abortController.signal.aborted) {
+              console.error('Error al precargar resumen de niveles', lote, prefetchError);
             }
-          })
-        );
-      }
+          }
+        })
+      );
     };
 
     void cargarResumenes();
@@ -1273,6 +1338,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
     try {
       setLoading(true);
+      evaluacion = await conDetalleEvaluacion(evaluacion);
       setModoSoloFirmasEntrenador(false);
       setEvaluacionActual(evaluacion);
       setEvaluacionModoLectura(isRegularUser || isVisor);
@@ -1286,12 +1352,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         setNivelSeleccionado(nivelEvaluacion);
       }
       
-      const rolesSupervision = 'ADMIN,ENTRENADOR,SUPERVISOR';
-      const supervisoresData = await apiService.getUsers({ 
-        role: rolesSupervision,
-        is_active: true 
-      });
-      const resultadosCarga = supervisoresData.results ?? [];
+      const resultadosCarga = await obtenerUsuariosSupervision(null);
       const particion = particionarUsuariosSupervision(resultadosCarga);
       setSupervisores(particion.supervisores);
       setInstructores(particion.instructores);
@@ -1349,6 +1410,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
   const abrirEvaluacionParaFirmar = async (evaluacion: any, detalle: EvaluacionUsuario) => {
     try {
       setLoading(true);
+      evaluacion = await conDetalleEvaluacion(evaluacion);
       setModoSoloFirmasEntrenador(false);
       abriendoParaEditarAdminRef.current = false;
       setEvaluacionActual(evaluacion);
@@ -1377,12 +1439,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         }) ?? [];
       setResultadosEvaluacion(resultadosConsolidados);
 
-      const rolesSupervision = 'ADMIN,ENTRENADOR,SUPERVISOR';
-      const supervisoresData = await apiService.getUsers({
-        role: rolesSupervision,
-        is_active: true
-      });
-      const particion = particionarUsuariosSupervision(supervisoresData.results ?? []);
+      const particion = particionarUsuariosSupervision(await obtenerUsuariosSupervision(detalle));
       setSupervisores(particion.supervisores);
       setInstructores(particion.instructores);
       setUsuariosFirmasRolesMixtos(particion.rolesMixtosFirmas);
@@ -1403,6 +1460,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
   const abrirSoloFirmasEntrenador = async (evaluacion: any, detalle: EvaluacionUsuario) => {
     try {
       setLoading(true);
+      evaluacion = await conDetalleEvaluacion(evaluacion);
       setModoSoloFirmasEntrenador(true);
       abriendoParaEditarAdminRef.current = false;
       setEvaluacionActual(evaluacion);
@@ -1429,11 +1487,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
         }) ?? [];
       setResultadosEvaluacion(resultadosConsolidados);
 
-      const supervisoresData = await apiService.getUsers({
-        role: 'ADMIN,ENTRENADOR,SUPERVISOR',
-        is_active: true,
-      });
-      const particion = particionarUsuariosSupervision(supervisoresData.results ?? []);
+      const particion = particionarUsuariosSupervision(await obtenerUsuariosSupervision(detalle));
       setSupervisores(particion.supervisores);
       setInstructores(particion.instructores);
       setUsuariosFirmasRolesMixtos(particion.rolesMixtosFirmas);
@@ -1471,6 +1525,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
     try {
       setLoading(true);
+      evaluacion = await conDetalleEvaluacion(evaluacion);
       const actualizado = await apiService.nuevoIntentoEvaluacionUsuario(detalle.id);
       setEvaluacionesUsuarioGuardadas((prev) => ({
         ...prev,
@@ -1537,6 +1592,12 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
   };
 
   const verEvaluacionGuardada = async (evaluacion: any, detalle: EvaluacionUsuario) => {
+    try {
+      evaluacion = await conDetalleEvaluacion(evaluacion);
+    } catch (err: any) {
+      showError(err?.message || 'No se pudo cargar la evaluación');
+      return;
+    }
     setModoSoloFirmasEntrenador(false);
     abriendoParaEditarAdminRef.current = false;
     setEvaluacionActual(evaluacion);
@@ -1599,8 +1660,14 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     setCurrentView('usuario-evaluacion');
   };
 
-  const editarEvaluacionGuardada = (evaluacion: any, detalle: EvaluacionUsuario | undefined) => {
+  const editarEvaluacionGuardada = async (evaluacion: any, detalle: EvaluacionUsuario | undefined) => {
     if (!detalle || !evaluacion) return;
+    try {
+      evaluacion = await conDetalleEvaluacion(evaluacion);
+    } catch (err: any) {
+      showError(err?.message || 'No se pudo cargar la evaluación');
+      return;
+    }
     setModoSoloFirmasEntrenador(false);
     abriendoParaEditarAdminRef.current = true;
     editandoEvaluacionComoAdminRef.current = true;
@@ -1649,7 +1716,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     const doc = await crearDocPdfA4();
 
     for (let i = 0; i < lista.length; i++) {
-      const evaluacion = lista[i];
+      const evaluacion = await conDetalleEvaluacion(lista[i]);
       const detalle = evaluacionesUsuarioGuardadas[evaluacion.id];
 
       setEvaluacionActual(evaluacion);
@@ -2388,6 +2455,53 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
   };
 
+  /*
+   * Botón «atrás» del navegador / gesto de la tablet: sube un nivel dentro de
+   * Evaluaciones (Persona → Posición → Grupo → Área) en vez de salir de la app.
+   * Se mantiene una sola entrada «guardia» en el historial mientras no estemos
+   * en la vista inicial; al dispararse popstate se llama a goBack().
+   */
+  const PROFUNDIDAD_VISTA: Record<typeof currentView, number> = {
+    areas: 0,
+    grupos: 1,
+    posiciones: 2,
+    usuarios: 3,
+    'usuario-detalle': 4,
+    onboarding: 4,
+    'usuario-evaluacion': 5,
+    'lista-asistencia-form': 5,
+  };
+  const esVistaInicial = isRegularUser
+    ? currentView !== 'usuario-evaluacion'
+    : PROFUNDIDAD_VISTA[currentView] === 0;
+  const goBackRef = useRef(goBack);
+  goBackRef.current = goBack;
+  const esVistaInicialRef = useRef(esVistaInicial);
+  esVistaInicialRef.current = esVistaInicial;
+
+  useEffect(() => {
+    if (esVistaInicial) return;
+    if (!window.history.state?.evalGuard) {
+      window.history.pushState({ ...(window.history.state || {}), evalGuard: true }, '');
+    }
+  }, [currentView, esVistaInicial]);
+
+  useEffect(() => {
+    const onPopState = async (event: PopStateEvent) => {
+      if (event.state?.evalGuard || esVistaInicialRef.current) return;
+      await goBackRef.current();
+      // Si se canceló (cambios sin guardar) o seguimos en un nivel interior,
+      // reponer la guardia para que el siguiente «atrás» también funcione.
+      window.setTimeout(() => {
+        if (!esVistaInicialRef.current && !window.history.state?.evalGuard) {
+          window.history.pushState({ ...(window.history.state || {}), evalGuard: true }, '');
+        }
+      }, 0);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   interface BreadcrumbItem {
     label: string;
     onClick?: () => void;
@@ -2667,12 +2781,109 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
     }
   };
 
+  useEffect(() => {
+    const termino = busquedaGlobal.trim();
+    if (isRegularUser || termino.length < 2) {
+      setResultadosBusquedaGlobal([]);
+      setBuscandoGlobal(false);
+      return;
+    }
+    let cancelado = false;
+    setBuscandoGlobal(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiService.getUsers({ search: termino, is_active: true, minimal: true });
+        if (cancelado) return;
+        const idsVisibles = new Set(visibleAreas.map((a) => a.id));
+        const filtrados = (res.results ?? [])
+          .filter((u) => u.role === 'USUARIO' || u.role === 'ENTRENADOR')
+          .filter((u) => idsAreasDeUsuario(u).some((id) => idsVisibles.has(id)))
+          .slice(0, 20);
+        setResultadosBusquedaGlobal(filtrados);
+      } catch (err) {
+        if (!cancelado) {
+          console.error('Error en búsqueda global de personas', err);
+          setResultadosBusquedaGlobal([]);
+        }
+      } finally {
+        if (!cancelado) setBuscandoGlobal(false);
+      }
+    }, 300);
+    return () => {
+      cancelado = true;
+      window.clearTimeout(timer);
+    };
+  }, [busquedaGlobal, isRegularUser, visibleAreas]);
+
+  /** Abre la ficha de una persona encontrada en la búsqueda global, armando su contexto. */
+  const abrirPersonaDesdeBusqueda = (persona: User) => {
+    const area = resolverAreaDeUsuario(persona, visibleAreas);
+    if (!area) {
+      showError('No se encontró el área de esta persona.');
+      return;
+    }
+    const grupoId = persona.grupo != null ? Number(persona.grupo) : undefined;
+    const grupo = grupos.find((g) => g.id === grupoId && g.area === area.id) ?? null;
+    const navPorTech = areaUsaNavegacionPorTecnologia(area);
+    const posicionId = navPorTech ? undefined : posicionPrincipalId(persona);
+    const posicion = posicionId != null
+      ? (posiciones.find((p) => p.id === posicionId) ?? null)
+      : null;
+    setSelectedArea(area);
+    setSelectedGrupo(grupo);
+    setSelectedPosicion(posicion);
+    setBusquedaGlobal('');
+    setResultadosBusquedaGlobal([]);
+    if (grupo) {
+      // Precarga la lista para que «Volver» muestre a sus compañeros.
+      void loadUsuariosEvaluacionesContext(area, grupo, posicion, { manageLoading: false });
+    }
+    setSelectedUser(persona);
+    setVerTodasTechs(false);
+    setCurrentView('usuario-detalle');
+    void loadEvaluacionesUsuario(persona, { area, posicionId: posicion?.id ?? posicionId });
+  };
+
+  const renderBusquedaGlobal = () => (
+    <div className="busqueda-global">
+      <div className="search-bar">
+        <FaSearch />
+        <input
+          type="search"
+          inputMode="search"
+          placeholder="Buscar persona por nombre o número de empleado"
+          aria-label="Buscar persona por nombre o número de empleado"
+          value={busquedaGlobal}
+          onChange={(e) => setBusquedaGlobal(e.target.value)}
+        />
+      </div>
+      {busquedaGlobal.trim().length >= 2 && (
+        <ul className="busqueda-global-resultados" aria-live="polite">
+          {buscandoGlobal && <li className="busqueda-global-vacio">Buscando…</li>}
+          {!buscandoGlobal && resultadosBusquedaGlobal.length === 0 && (
+            <li className="busqueda-global-vacio">Sin resultados en tus áreas</li>
+          )}
+          {!buscandoGlobal && resultadosBusquedaGlobal.map((persona) => (
+            <li key={persona.id}>
+              <button type="button" onClick={() => abrirPersonaDesdeBusqueda(persona)}>
+                <strong>{persona.full_name || persona.username}</strong>
+                {persona.numero_empleado && <span>#{persona.numero_empleado}</span>}
+                {persona.posicion_name && <span>{persona.posicion_name}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+
   const renderAreas = () => (
     <div className="evaluaciones-section">
       <div className="section-header">
         <h2>Áreas</h2>
-        <p>Selecciona un área para continuar</p>
+        <p>Selecciona un área para continuar o busca directo a la persona</p>
       </div>
+      {renderBusquedaGlobal()}
       {visibleAreas.length === 0 && isSupervisorOrEntrenador ? (
         <div className="no-areas-message">
           <p>No tienes áreas asignadas. Contacta al administrador.</p>
@@ -2813,7 +3024,7 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
               <FaSearch />
               <input
                 type="text"
-                placeholder="Buscar usuarios..."
+                placeholder="Buscar por nombre o número de empleado"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
               />
@@ -3570,6 +3781,9 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
                             ) : (
                               <span className="evaluacion-status status-completada">Completada</span>
                             )
+                          ) : isRegularUser && !evaluacionGuardada ? (
+                            /* Operador: nada que firmar hasta que alguien lo evalúe (ya se ve "Pendiente") */
+                            null
                           ) : !isVisor ? (
                             <>
                               <button
@@ -4006,12 +4220,25 @@ const [onboardingUsuarioId, setOnboardingUsuarioId] = useState<number | null>(nu
                       !estaFirmada &&
                       !isVisor &&
                       (isEntrenador || isSupervisorRol || isAdmin);
+                    /**
+                     * Casilla sin firmante («Pendiente de asignación») en una evaluación ya guardada:
+                     * antes nadie podía asignarla desde «Ver» y el intento quedaba para siempre en
+                     * «Pendiente de firmas». El staff puede abrir el modal, elegir firmante y firmar.
+                     */
+                    const puedeAsignarFirmanteFaltante =
+                      !estaFirmada &&
+                      slug !== 'empleado' &&
+                      firmaUsuario?.usuario == null &&
+                      firmaPendiente?.usuario == null &&
+                      !isVisor &&
+                      (isEntrenador || isSupervisorRol || isAdmin);
                     const puedeEditarFirma =
                       !isVisor &&
                       (puedeFirmarPendiente ||
                         puedeEditarPorRol ||
                         puedeFirmarEntrenadorSoloFirmas ||
-                        puedeRegistrarFirmaEmpleadoComoStaff);
+                        puedeRegistrarFirmaEmpleadoComoStaff ||
+                        puedeAsignarFirmanteFaltante);
 
                     return (
                       <div key={slug} className="firma-item">

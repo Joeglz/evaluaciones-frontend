@@ -479,6 +479,16 @@ export interface IntentoEvaluacionUsuario {
   aprobada: boolean;
 }
 
+/** Fila mínima de GET /users/evaluaciones-usuario/resumen/. */
+export interface ResumenEvaluacionUsuario {
+  id: number;
+  usuario: number;
+  evaluacion: number;
+  estado: string;
+  resultado_final: number | string | null;
+  estado_firmas_usuario: string;
+}
+
 export interface EvaluacionUsuario {
   id: number;
   evaluacion: number;
@@ -722,6 +732,30 @@ export interface CriterioEvaluacionUpdate {
   orden: number;
 }
 
+/**
+ * Mensaje entendible para la persona en planta.
+ * - Errores por campo (validación) se dejan como JSON: los formularios los parsean.
+ * - Un solo texto (detail / error / message) se muestra tal cual.
+ * - Errores del servidor (5xx) o respuestas vacías: texto genérico, sin detalles técnicos.
+ */
+export function mensajeErrorApi(status: number, errorData: any): string {
+  if (status >= 500) {
+    return 'Ocurrió un problema en el servidor. Intenta de nuevo en un momento; si sigue pasando, avisa a soporte.';
+  }
+  if (!errorData || typeof errorData !== 'object' || Object.keys(errorData).length === 0) {
+    if (status === 404) return 'No se encontró lo que buscas. Puede que ya no exista.';
+    if (status === 403) return 'No tienes permiso para hacer esta acción.';
+    return 'No se pudo completar la acción. Intenta de nuevo.';
+  }
+  const claves = Object.keys(errorData);
+  const soloTexto = claves.every((k) => ['detail', 'error', 'message', 'success'].includes(k));
+  if (soloTexto) {
+    const texto = errorData.detail ?? errorData.error ?? errorData.message;
+    if (typeof texto === 'string' && texto.trim()) return texto;
+  }
+  return JSON.stringify(errorData);
+}
+
 class ApiService {
   private baseURL: string;
 
@@ -815,7 +849,7 @@ class ApiService {
         // Crear un error personalizado que preserve la estructura de Django
         const customError = new Error();
         customError.name = 'ValidationError';
-        customError.message = JSON.stringify(errorData);
+        customError.message = mensajeErrorApi(response.status, errorData);
         
         // Agregar el objeto original como propiedad
         (customError as any).errorData = errorData;
@@ -830,7 +864,7 @@ class ApiService {
         // Crear un error personalizado que preserve la estructura de Django
         const customError = new Error();
         customError.name = 'ValidationError';
-        customError.message = JSON.stringify(errorData); // Convertir a string para preservar el objeto
+        customError.message = mensajeErrorApi(response.status, errorData);
         
         // Agregar el objeto original como propiedad
         (customError as any).errorData = errorData;
@@ -863,10 +897,14 @@ class ApiService {
       if (error instanceof Error && error.name === 'ValidationError') {
         throw error;
       }
+      if (error instanceof TypeError) {
+        // fetch() falla así cuando no hay red o el servidor no responde.
+        throw new Error('No hay conexión con el servidor. Revisa la red e intenta de nuevo.');
+      }
       if (error instanceof Error) {
         throw error;
       }
-      throw new Error('Error de conexión con el servidor');
+      throw new Error('No hay conexión con el servidor. Revisa la red e intenta de nuevo.');
     }
   }
 
@@ -1776,6 +1814,24 @@ class ApiService {
   }
 
   /**
+   * Resumen ligero de intentos de varias personas en una sola petición
+   * (puntos de avance N1-N4 en la lista de personas).
+   */
+  async getResumenEvaluacionesUsuario(params: {
+    usuarios: number[];
+    posicion_id?: number;
+  }): Promise<ResumenEvaluacionUsuario[]> {
+    const searchParams = new URLSearchParams();
+    searchParams.append('usuarios', params.usuarios.join(','));
+    if (params.posicion_id !== undefined) {
+      searchParams.append('posicion_id', String(params.posicion_id));
+    }
+    return this.request<ResumenEvaluacionUsuario[]>(
+      `/users/evaluaciones-usuario/resumen/?${searchParams.toString()}`
+    );
+  }
+
+  /**
    * Obtiene todas las evaluaciones de usuario para un usuario (todas las páginas).
    * Evita que evaluaciones completadas no aparezcan como "Completada" por paginación.
    */
@@ -1943,6 +1999,35 @@ class ApiService {
     return this.request<any[]>(url, {
       method: 'GET',
     });
+  }
+
+  /**
+   * Los 12 meses del año en una sola llamada (`months=all`).
+   * Devuelve un arreglo indexado por mes-1 con la misma forma que getAdvanceTrainingMonthly.
+   */
+  async getAdvanceTrainingMonthlyYear(params: {
+    year: number;
+    area_id?: number;
+    tecnologia_id?: number;
+  }): Promise<any[][]> {
+    const searchParams = new URLSearchParams();
+    searchParams.append('months', 'all');
+    searchParams.append('year', String(params.year));
+    if (params.area_id !== undefined) {
+      searchParams.append('area_id', String(params.area_id));
+    }
+    if (params.tecnologia_id !== undefined) {
+      searchParams.append('tecnologia_id', String(params.tecnologia_id));
+    }
+    const data = await this.request<{ year: number; months: { month: number; areas: any[] }[] }>(
+      `/users/reportes/advance-training-monthly/?${searchParams.toString()}`,
+      { method: 'GET' }
+    );
+    const byMonth: any[][] = Array.from({ length: 12 }, () => []);
+    (data?.months ?? []).forEach((m) => {
+      if (m.month >= 1 && m.month <= 12) byMonth[m.month - 1] = m.areas ?? [];
+    });
+    return byMonth;
   }
 
   /**

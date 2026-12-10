@@ -343,3 +343,14 @@
   }
 }
 
+
+/* Tablet y teléfono: botones de acción con objetivo táctil de 44 px */
+@media (max-width: 1280px) {
+  .btn-recargar,
+  .btn-marcar-todas-leidas,
+  .btn-eliminar-leidas {
+    min-height: 44px;
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+}

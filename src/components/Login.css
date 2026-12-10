@@ -290,3 +290,11 @@
     box-shadow: 0 0 0 3px rgba(225, 32, 38, 0.1);
   }
 }
+
+/* Tablet y teléfono: el enlace "Olvidé mi contraseña" medía 15 px de alto */
+@media (max-width: 1280px) {
+  .forgot-password {
+    min-height: 44px;
+    padding: 0.5rem 0.75rem;
+  }
+}

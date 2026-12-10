@@ -562,11 +562,109 @@ const UserManagement: React.FC = () => {
     }
   }, [currentStep, maxStep]);
 
-  const validateCurrentStep = (): boolean => {
-    const form = isCreating ? createForm : editForm;
+  /**
+   * Estado del paso 3 que puede cambiar al "confirmar" la selección pendiente.
+   * Se maneja como valor (no solo setState) para que el guardado use el estado
+   * resuelto en el mismo clic.
+   */
+  type Step3State = {
+    createForm: UserCreate;
+    editForm: UserUpdate;
+    createPosicionesNivel: Array<{ posicion: number; nivel: number }>;
+    editPosicionesNivel: Array<{ posicion: number; nivel: number }>;
+    editPosicionesInactivas: number[];
+  };
+
+  const getStep3State = (): Step3State => ({
+    createForm,
+    editForm,
+    createPosicionesNivel,
+    editPosicionesNivel,
+    editPosicionesInactivas,
+  });
+
+  const applyStep3State = (s: Step3State) => {
+    setCreateForm(s.createForm);
+    setEditForm(s.editForm);
+    setCreatePosicionesNivel(s.createPosicionesNivel);
+    setEditPosicionesNivel(s.editPosicionesNivel);
+    setEditPosicionesInactivas(s.editPosicionesInactivas);
+  };
+
+  /** Misma lógica que el botón "Agregar posición" (incluye el nivel elegido). */
+  const withPosicionAgregada = (s: Step3State, pid: number, nivel: number | ''): Step3State => {
+    const form = isCreating ? s.createForm : s.editForm;
+    if (form.posiciones.includes(pid)) return s;
+    const pos = posiciones.find((p) => p.id === pid);
+    const newPosiciones = [...form.posiciones, pid];
+    const newAreas = pos && !form.areas.includes(pos.area) ? [...form.areas, pos.area] : form.areas;
+    const nivelElegido = nivel !== '' && nivel >= 1 && nivel <= 4 ? Number(nivel) : null;
+    const upsertNivel = (prev: Array<{ posicion: number; nivel: number }>) =>
+      nivelElegido !== null
+        ? [...prev.filter((x) => x.posicion !== pid), { posicion: pid, nivel: nivelElegido }]
+        : prev.filter((x) => x.posicion !== pid);
+
+    if (isCreating) {
+      return {
+        ...s,
+        createForm: { ...s.createForm, posiciones: newPosiciones, areas: newAreas },
+        createPosicionesNivel: upsertNivel(s.createPosicionesNivel),
+      };
+    }
+    // Si estaba inactiva, reactivar (sacar del historial)
+    const nextInactivas = s.editPosicionesInactivas.filter((id) => id !== pid);
+    return {
+      ...s,
+      editForm: {
+        ...s.editForm,
+        posiciones: newPosiciones,
+        areas: newAreas,
+        posiciones_inactivas: nextInactivas,
+      },
+      editPosicionesInactivas: nextInactivas,
+      editPosicionesNivel: upsertNivel(s.editPosicionesNivel),
+    };
+  };
+
+  /**
+   * Resuelve lo que quedó seleccionado en el paso 3 sin pulsar "Agregar":
+   * - Posición elegida → se agrega (con su nivel), como "Agregar posición".
+   * - Grupo elegido en un área → esa área queda asignada.
+   * - Alta de un rol distinto de Usuario: el Área elegida se asigna aunque no haya posición
+   *   (el backend guarda áreas independientes de posiciones).
+   * Un Usuario regular sin posición no aparece en Evaluaciones: eso se valida aparte.
+   */
+  const resolvePendingStep3 = (s: Step3State): { state: Step3State; consumedPosicion: boolean } => {
+    let next = s;
+    let consumedPosicion = false;
+    if (step3PosicionId !== '') {
+      next = withPosicionAgregada(next, step3PosicionId, step3Nivel);
+      consumedPosicion = true;
+    }
+
+    const form = isCreating ? next.createForm : next.editForm;
+    const areasSet = new Set(form.areas);
+    (form.grupos ?? []).forEach((gid) => {
+      const g = grupos.find((x) => x.id === gid);
+      if (g) areasSet.add(g.area);
+    });
+    if (isCreating && form.role !== 'USUARIO' && step3AreaId !== '') {
+      areasSet.add(step3AreaId);
+    }
+    if (areasSet.size !== form.areas.length) {
+      const newAreas = Array.from(areasSet);
+      next = isCreating
+        ? { ...next, createForm: { ...next.createForm, areas: newAreas } }
+        : { ...next, editForm: { ...next.editForm, areas: newAreas } };
+    }
+    return { state: next, consumedPosicion };
+  };
+
+  const getStepErrors = (step: number, s: Step3State): ValidationErrors => {
+    const form = isCreating ? s.createForm : s.editForm;
     const errors: ValidationErrors = {};
 
-    if (currentStep === 1) {
+    if (step === 1) {
       // En alta el username lo genera el backend desde numero_empleado; el campo no se muestra.
       if (!isCreating && !form.username?.trim()) {
         errors.username = ['El usuario es obligatorio'];
@@ -590,19 +688,29 @@ const UserManagement: React.FC = () => {
           errors.password_confirm = ['Las contraseñas no coinciden'];
         }
       }
-    } else if (currentStep === 2) {
+    } else if (step === 2) {
       if (!form.role) {
         errors.role = ['El rol es obligatorio'];
       }
       if (isCreating && !form.numero_empleado) {
         errors.numero_empleado = ['El número de empleado es obligatorio'];
       }
-    } else if (currentStep === 3) {
-      if (!form.areas || form.areas.length === 0) {
+    } else if (step === 3) {
+      if (isCreating && form.role === 'USUARIO' && form.posiciones.length === 0) {
+        // Un usuario regular sin posición no aparece en Evaluaciones.
+        if (step3AreaId !== '' || form.areas.length > 0) {
+          errors.posiciones = ['Agrega al menos una posición para esta área'];
+        } else {
+          errors.areas = ['Selecciona al menos un área'];
+        }
+      } else if (!form.areas || form.areas.length === 0) {
         errors.areas = ['Selecciona al menos un área'];
       }
     }
+    return errors;
+  };
 
+  const reportStepErrors = (errors: ValidationErrors): boolean => {
     if (Object.keys(errors).length > 0) {
       if (isCreating) {
         setCreateErrors(errors);
@@ -619,6 +727,53 @@ const UserManagement: React.FC = () => {
       setEditErrors({});
     }
     return true;
+  };
+
+  /**
+   * Valida el paso actual. En el paso 3 primero confirma la selección pendiente
+   * (posición/área elegida sin pulsar "Agregar") y devuelve el estado resuelto.
+   */
+  const validateCurrentStep = (): Step3State | null => {
+    let state = getStep3State();
+    if (currentStep === 3) {
+      const resolved = resolvePendingStep3(state);
+      state = resolved.state;
+      applyStep3State(state);
+      if (resolved.consumedPosicion) {
+        setStep3PosicionId('');
+        setStep3Nivel('');
+      }
+    }
+    return reportStepErrors(getStepErrors(currentStep, state)) ? state : null;
+  };
+
+  /**
+   * Validación previa a guardar (alta o edición): confirma la selección pendiente del
+   * paso 3 y valida los pasos 1–3. En edición no se exige área (usuarios heredados
+   * sin área deben poder guardarse, p. ej. al corregir solo el apellido).
+   * Si hay errores, lleva al primer paso con errores.
+   */
+  const validateForSave = (): Step3State | null => {
+    const resolved = resolvePendingStep3(getStep3State());
+    const state = resolved.state;
+    applyStep3State(state);
+    if (resolved.consumedPosicion) {
+      setStep3PosicionId('');
+      setStep3Nivel('');
+    }
+    const steps: Array<1 | 2 | 3> = isCreating ? [1, 2, 3] : [1, 2];
+    for (const step of steps) {
+      const errors = getStepErrors(step, state);
+      if (Object.keys(errors).length > 0) {
+        if (step !== currentStep) {
+          setCurrentStep(step);
+        }
+        reportStepErrors(errors);
+        return null;
+      }
+    }
+    reportStepErrors({});
+    return state;
   };
 
   const nextStep = () => {
@@ -1756,44 +1911,10 @@ const UserManagement: React.FC = () => {
 
   const handleAddPosicion = () => {
     if (step3PosicionId === '' || step3PosicionId === null) return;
-    const form = isCreating ? createForm : editForm;
-    const pid = step3PosicionId as number;
-    if (form.posiciones.includes(pid)) return;
-    const pos = posiciones.find((p) => p.id === pid);
-    const newPosiciones = [...form.posiciones, pid];
-    const newAreas = pos && !form.areas.includes(pos.area) ? [...form.areas, pos.area] : form.areas;
-    const nivelElegido =
-      step3Nivel !== '' && step3Nivel >= 1 && step3Nivel <= 4 ? Number(step3Nivel) : null;
-
-    if (isCreating) {
-      setCreateForm({ ...createForm, posiciones: newPosiciones, areas: newAreas });
-      if (nivelElegido !== null) {
-        setCreatePosicionesNivel((prev) => [
-          ...prev.filter((x) => x.posicion !== pid),
-          { posicion: pid, nivel: nivelElegido },
-        ]);
-      } else {
-        setCreatePosicionesNivel((prev) => prev.filter((x) => x.posicion !== pid));
-      }
-    } else {
-      // Si estaba inactiva, reactivar (sacar del historial)
-      const nextInactivas = editPosicionesInactivas.filter((id) => id !== pid);
-      setEditPosicionesInactivas(nextInactivas);
-      setEditForm({
-        ...editForm,
-        posiciones: newPosiciones,
-        areas: newAreas,
-        posiciones_inactivas: nextInactivas,
-      });
-      if (nivelElegido !== null) {
-        setEditPosicionesNivel((prev) => [
-          ...prev.filter((x) => x.posicion !== pid),
-          { posicion: pid, nivel: nivelElegido },
-        ]);
-      } else {
-        setEditPosicionesNivel((prev) => prev.filter((x) => x.posicion !== pid));
-      }
-    }
+    const current = getStep3State();
+    const next = withPosicionAgregada(current, step3PosicionId, step3Nivel);
+    if (next === current) return;
+    applyStep3State(next);
     setStep3PosicionId('');
     setStep3Nivel('');
   };
@@ -1995,12 +2116,16 @@ const UserManagement: React.FC = () => {
                 <select
                   value={step3PosicionId}
                   onChange={(e) => setStep3PosicionId(e.target.value ? parseInt(e.target.value) : '')}
+                  className={errors.posiciones && form.posiciones.length === 0 ? 'error' : ''}
                 >
                   <option value="">Seleccionar posición</option>
                   {posicionesEnArea.map((pos) => (
                     <option key={pos.id} value={pos.id}>{pos.name}</option>
                   ))}
                 </select>
+                {errors.posiciones && form.posiciones.length === 0 && (
+                  <div className="error-message">{errors.posiciones[0]}</div>
+                )}
               </div>
 
               <div className="form-group">
@@ -2270,11 +2395,16 @@ const UserManagement: React.FC = () => {
   };
 
   const handleFinalSubmit = async () => {
-    if (isCreating) {
-      setCreateErrors({});
-    } else {
-      setEditErrors({});
+    // Confirma posición/área seleccionadas sin "Agregar" y valida antes de enviar.
+    const resolved = validateForSave();
+    if (!resolved) {
+      return;
     }
+    const createForm = resolved.createForm;
+    const editForm = resolved.editForm;
+    const createPosicionesNivel = resolved.createPosicionesNivel;
+    const editPosicionesNivel = resolved.editPosicionesNivel;
+    const editPosicionesInactivas = resolved.editPosicionesInactivas;
 
     try {
       if (isCreating) {
@@ -2693,6 +2823,16 @@ const UserManagement: React.FC = () => {
             >
               <FaArrowLeft /> Anterior
             </button>
+            {isEditing && !isCreating && currentStep < maxStep && (
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleFinalSubmit}
+                title="Guardar los cambios sin recorrer los demás pasos"
+              >
+                <FaCheck /> Guardar
+              </button>
+            )}
             {currentStep < maxStep ? (
               <button type="button" className="btn-primary" onClick={nextStep}>
                 Siguiente <FaArrowRight />

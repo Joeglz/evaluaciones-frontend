@@ -517,9 +517,26 @@
 
 /* Tablet Tab A11+ (11" / 1920×1200): cabecera compacta + nav táctil */
 @media (min-width: 768px) and (max-width: 1280px) {
+  /* En 768 px exactos también aplica el bloque de teléfono (max-width: 768px):
+     aquí se recupera la cabecera en una sola fila para no perder ~50 px de alto
+     con "Cerrar sesión" / "Volver" a todo el ancho. */
   .dashboard-header {
     padding: 0.55rem 1rem;
     gap: 0.5rem;
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: nowrap;
+  }
+
+  .welcome-message,
+  .dashboard-header__breadcrumb-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .logout-button {
+    align-self: auto;
+    flex-shrink: 0;
   }
 
   .welcome-message h1 {

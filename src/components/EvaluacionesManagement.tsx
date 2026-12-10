@@ -107,7 +107,7 @@ const [firmaForm, setFirmaForm] = useState({
         apiService.getEvaluacionesAll({ es_plantilla: true }), // Todas las plantillas (todas las páginas)
         apiService.getAreas(),
         apiService.getPosiciones(),
-        apiService.getUsers({ role: 'ADMIN,EVALUADOR', is_active: true })
+        apiService.getUsers({ role: 'ADMIN,EVALUADOR', is_active: true, minimal: true })
       ]);
       
       setEvaluaciones(Array.isArray(evaluacionesData) ? evaluacionesData : []);

@@ -584,3 +584,11 @@
     height: 120px;
   }
 }
+
+/* Tablet y teléfono: botones de perfil con objetivo táctil de 44 px */
+@media (max-width: 1280px) {
+  .btn-change-password,
+  .btn-edit {
+    min-height: 44px;
+  }
+}

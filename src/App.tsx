@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Login from './components/Login';
 import Dashboard from './components/Dashboard';
 import { apiService } from './services/api';
@@ -51,11 +51,43 @@ function App() {
     setIsAuthenticated(true);
   };
 
-  const handleLogout = () => {
+  const handleLogout = useCallback((motivo?: 'inactividad') => {
+    // Cerrar también la sesión del servidor: antes solo se limpiaba el navegador
+    // y la cookie seguía válida.
+    apiService.logout().catch(() => undefined);
     localStorage.removeItem('authToken');
     localStorage.removeItem('user');
+    if (motivo === 'inactividad') {
+      sessionStorage.setItem('logoutMotivo', 'inactividad');
+    }
     setIsAuthenticated(false);
-  };
+  }, []);
+
+  /*
+   * Cierre por inactividad para PCs y tablets compartidas en piso.
+   * Cualquier toque, tecla, clic o scroll reinicia el contador.
+   */
+  const ultimoMovimientoRef = useRef(Date.now());
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const minutos = Number(process.env.REACT_APP_INACTIVIDAD_MINUTOS || 60);
+    const limiteMs = Math.max(5, minutos) * 60 * 1000;
+    ultimoMovimientoRef.current = Date.now();
+    const marcar = () => {
+      ultimoMovimientoRef.current = Date.now();
+    };
+    const eventos: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'];
+    eventos.forEach((ev) => window.addEventListener(ev, marcar, { passive: true }));
+    const intervalo = window.setInterval(() => {
+      if (Date.now() - ultimoMovimientoRef.current >= limiteMs) {
+        handleLogout('inactividad');
+      }
+    }, 30 * 1000);
+    return () => {
+      eventos.forEach((ev) => window.removeEventListener(ev, marcar));
+      window.clearInterval(intervalo);
+    };
+  }, [isAuthenticated, handleLogout]);
 
   if (loading) {
     return (
@@ -77,7 +109,7 @@ function App() {
   return (
     <div className="App">
       {isAuthenticated ? (
-        <Dashboard onLogout={handleLogout} />
+        <Dashboard onLogout={() => handleLogout()} />
       ) : (
         <Login onLoginSuccess={handleLoginSuccess} />
       )}

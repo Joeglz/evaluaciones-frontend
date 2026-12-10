@@ -2792,3 +2792,36 @@
     padding: 0.35rem 0.6rem;
   }
 }
+
+/* ==========================================================================
+   Tablet táctil (768–1280 px): buscador de 48 px. En 768 px exactos se usaba
+   el layout de teléfono (select pequeño); se iguala al de tablet.
+   ========================================================================== */
+@media (min-width: 768px) and (max-width: 1280px) {
+  .area-management-toolbar .area-management-filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .area-management-toolbar .search-box {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    min-height: 48px;
+    box-sizing: border-box;
+  }
+
+  .area-management-toolbar .search-box input {
+    font-size: 1rem;
+    min-height: 40px;
+  }
+
+  .area-management-toolbar .filter-segmented {
+    display: flex;
+  }
+
+  .area-management-toolbar .filter-group-desktop {
+    display: none;
+  }
+}

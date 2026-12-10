@@ -54,8 +54,20 @@ interface DashboardProps {
 
 const DashboardInner: React.FC<DashboardProps> = ({ onLogout }) => {
   const { override: topbarOverride } = useTopbar();
-  const [user, setUser] = useState<User | null>(null);
-  const [activeView, setActiveView] = useState<string>('home');
+  // Lectura síncrona: el rol debe estar listo antes de validar la sección que viene en la URL.
+  const [user, setUser] = useState<User | null>(() => {
+    try {
+      const userData = localStorage.getItem('user');
+      return userData ? (JSON.parse(userData) as User) : null;
+    } catch {
+      return null;
+    }
+  });
+  // La sección vive en la URL (#/evaluaciones) para que «atrás» y recargar no regresen al inicio.
+  const [activeView, setActiveView] = useState<string>(() => {
+    const desdeHash = window.location.hash.replace(/^#\/?/, '');
+    return desdeHash || 'home';
+  });
   const [evaluacionUsuarioIdParaAbrir, setEvaluacionUsuarioIdParaAbrir] = useState<number | null>(null);
   const [firmaDesdeNotificaciones, setFirmaDesdeNotificaciones] = useState(false);
   const [notificacionesNoLeidasCount, setNotificacionesNoLeidasCount] = useState<number | null>(null);
@@ -148,6 +160,27 @@ const DashboardInner: React.FC<DashboardProps> = ({ onLogout }) => {
       }
     }
   }, [allowedMenuItems, activeView]);
+
+  useEffect(() => {
+    const hashActual = window.location.hash.replace(/^#\/?/, '');
+    if (hashActual === activeView) return;
+    if (!hashActual) {
+      window.history.replaceState(window.history.state, '', `#/${activeView}`);
+    } else {
+      window.history.pushState(null, '', `#/${activeView}`);
+    }
+  }, [activeView]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const desdeHash = window.location.hash.replace(/^#\/?/, '');
+      if (desdeHash) {
+        setActiveView((prev) => (prev === desdeHash ? prev : desdeHash));
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const handleLogout = () => {
     localStorage.removeItem('authToken');

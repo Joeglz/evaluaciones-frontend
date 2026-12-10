@@ -28,8 +28,8 @@
   },
   "scripts": {
     "start": "PORT=3012 react-scripts start",
-    "build": "react-scripts build && cp public/web.config build/web.config",
-    "build:prod": "REACT_APP_API_BASE_URL=http://10.12.46.229:8000/api/v1 REACT_APP_BACKEND_URL=http://10.12.46.229:8000 react-scripts build && cp public/web.config build/web.config",
+    "build": "GENERATE_SOURCEMAP=false react-scripts build && cp public/web.config build/web.config",
+    "build:prod": "GENERATE_SOURCEMAP=false REACT_APP_API_BASE_URL=http://10.12.46.229:8000/api/v1 REACT_APP_BACKEND_URL=http://10.12.46.229:8000 react-scripts build && cp public/web.config build/web.config",
     "test": "react-scripts test",
     "e2e": "playwright test",
     "eject": "react-scripts eject"

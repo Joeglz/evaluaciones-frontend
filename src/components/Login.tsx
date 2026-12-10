@@ -14,7 +14,13 @@ const Login: React.FC<LoginProps> = ({ onLoginSuccess }) => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(() => {
+    if (sessionStorage.getItem('logoutMotivo') === 'inactividad') {
+      sessionStorage.removeItem('logoutMotivo');
+      return 'Tu sesión se cerró por inactividad. Vuelve a entrar para continuar.';
+    }
+    return '';
+  });
   const [success, setSuccess] = useState(false);
   const { toasts, removeToast, showInfo } = useToast();
 

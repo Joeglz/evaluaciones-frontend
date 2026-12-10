@@ -3293,3 +3293,93 @@
     align-items: stretch;
   }
 }
+
+/* ==========================================================================
+   Tablet táctil (768–1280 px): búsqueda a todo el ancho, 4 filtros en
+   cuadrícula, botones de 44 px y tabla más compacta. Escritorio sin cambios.
+   ========================================================================== */
+@media (min-width: 768px) and (max-width: 1280px) {
+  .user-management .user-management-filters {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 1.25rem;
+    overflow: visible;
+  }
+
+  .user-management .user-management-filters .search-box {
+    grid-column: 1 / -1;
+    width: auto;
+    max-width: none;
+    min-height: 48px;
+    padding: 0 0.9rem;
+  }
+
+  .user-management .user-management-filters .search-box input {
+    font-size: 1rem;
+    min-height: 44px;
+  }
+
+  /* Los selects pasan a ser celdas de la cuadrícula */
+  .user-management .user-management-filters .filter-group {
+    display: contents;
+  }
+
+  .user-management .user-management-filters .filter-group select {
+    width: 100%;
+    min-height: 48px;
+    font-size: 0.95rem;
+    padding: 0.5rem 0.65rem;
+  }
+
+  .user-management .user-management-filters .header-actions {
+    grid-column: 1 / -1;
+    margin: 0.15rem 0 0;
+    gap: 0.6rem;
+  }
+
+  .user-management-filters .header-actions .btn-primary,
+  .user-management-filters .header-actions .btn-secondary {
+    min-height: 44px;
+    padding: 0.55rem 1.1rem;
+    font-size: 0.95rem;
+  }
+
+  .users-table {
+    min-width: 720px;
+  }
+
+  .users-table th {
+    padding: 0.8rem 0.75rem;
+    font-size: 0.9rem;
+  }
+
+  .users-table td {
+    padding: 0.7rem 0.75rem;
+    font-size: 0.92rem;
+  }
+
+  .users-table .user-avatar {
+    width: 40px;
+    height: 40px;
+  }
+
+  .users-table .role-badge {
+    padding: 0.3rem 0.6rem;
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+}
+
+/* Teléfono: filtros y botones a 44 px */
+@media (max-width: 767px) {
+  .user-management .user-management-filters .search-box {
+    min-height: 44px;
+  }
+
+  .user-management .user-management-filters .filter-group select,
+  .user-management-filters .header-actions .btn-primary,
+  .user-management-filters .header-actions .btn-secondary {
+    min-height: 44px;
+  }
+}

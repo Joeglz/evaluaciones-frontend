@@ -923,32 +923,26 @@ const Reportes: React.FC<ReportesProps> = ({ userRole }) => {
     const gen = ++monthlyLoadGenRef.current;
     setLoadingMonthly(true);
     try {
-      // Un mes a la vez: paralelo contiende con Matrix/Avance y provoca deadlock SQL Server.
-      const months = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-      const results: Awaited<ReturnType<typeof apiService.getAdvanceTrainingMonthly>>[] = [];
-      for (const month of months) {
+      // Los 12 meses en una sola llamada (backend calcula en bloque con carga compartida).
+      let results: Awaited<ReturnType<typeof apiService.getAdvanceTrainingMonthlyYear>> = [];
+      let lastError: unknown;
+      let loaded = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
         if (gen !== monthlyLoadGenRef.current) return;
-        let lastError: unknown;
-        let loaded = false;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            results.push(
-              await apiService.getAdvanceTrainingMonthly({
-                month,
-                year: selectedYear,
-                ...(selectedTecnologiaId != null ? { tecnologia_id: selectedTecnologiaId } : {}),
-              })
-            );
-            loaded = true;
-            break;
-          } catch (err) {
-            lastError = err;
-            await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
-          }
+        try {
+          results = await apiService.getAdvanceTrainingMonthlyYear({
+            year: selectedYear,
+            ...(selectedTecnologiaId != null ? { tecnologia_id: selectedTecnologiaId } : {}),
+          });
+          loaded = true;
+          break;
+        } catch (err) {
+          lastError = err;
+          await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         }
-        if (!loaded) {
-          throw lastError;
-        }
+      }
+      if (!loaded) {
+        throw lastError;
       }
       if (gen !== monthlyLoadGenRef.current) return;
       setMonthlyReportData(results);

@@ -340,7 +340,8 @@ const AreaManagement: React.FC = () => {
     try {
       const response = await apiService.getUsers({
         role: 'ADMIN,SUPERVISOR',
-        is_active: true
+        is_active: true,
+        minimal: true,
       });
       const ordenados = (response.results || []).sort((a, b) =>
         a.full_name.localeCompare(b.full_name, 'es', { sensitivity: 'base' })
